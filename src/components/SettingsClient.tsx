@@ -1,92 +1,232 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Loader2, Check, Copy } from "lucide-react";
+import { useActionState, useState } from "react";
+import { User, Building2, Users, Table2, Check, Loader2, Trash2 } from "lucide-react";
 import { Panel } from "@/components/ui/panel";
 import { Button } from "@/components/ui/button";
+import MappingEditor from "@/components/MappingEditor";
+import {
+  updateProfileAction,
+  updateCompanyAction,
+  addMemberAction,
+  removeMemberAction,
+  type ActionResult,
+  type Member,
+} from "@/lib/auth/settings-actions";
 
-interface DeadlinesResponse {
-  overdue_days: number;
-  level2_days: number;
-  intakeEmail: string;
+interface Props {
+  profile: { name: string | null; email: string | null; role: string };
+  company: { name: string; intakeEmail: string | null; overdueDays: number; level2Days: number };
+  members: Member[];
+  isOwner: boolean;
 }
 
-export default function SettingsClient() {
-  const [data, setData] = useState<DeadlinesResponse | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
-  const [copied, setCopied] = useState(false);
+type Section = "profile" | "company" | "team" | "mapping";
 
-  useEffect(() => {
-    fetch("/api/settings/deadlines").then((r) => r.json()).then(setData).catch(() => {});
-  }, []);
+const SECTIONS: { key: Section; label: string; icon: React.ReactNode }[] = [
+  { key: "profile", label: "Profile", icon: <User size={16} /> },
+  { key: "company", label: "Company", icon: <Building2 size={16} /> },
+  { key: "team", label: "Team", icon: <Users size={16} /> },
+  { key: "mapping", label: "SAP mapping", icon: <Table2 size={16} /> },
+];
 
-  async function save() {
-    if (!data) return;
-    setSaving(true);
-    setSaved(false);
-    try {
-      await fetch("/api/settings/deadlines", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ overdue_days: data.overdue_days, level2_days: data.level2_days }),
-      });
-      setSaved(true);
-      setTimeout(() => setSaved(false), 2500);
-    } finally {
-      setSaving(false);
-    }
-  }
+export default function SettingsClient({ profile, company, members, isOwner }: Props) {
+  const [section, setSection] = useState<Section>("profile");
 
   return (
-    <div style={{ padding: 32, maxWidth: 620 }}>
-      <h2 style={{ fontSize: 22, fontWeight: 700, margin: 0, marginBottom: 20 }}>Settings</h2>
-
-      {!data ? (
-        <Loader2 className="animate-spin" style={{ color: "var(--primary)" }} />
-      ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
-          {/* Deadlines */}
-          <Panel style={{ padding: 20 }}>
-            <h3 style={{ fontSize: 15, fontWeight: 600, margin: 0, marginBottom: 4 }}>Deadlines</h3>
-            <p style={{ fontSize: 13, color: "#64748B", marginTop: 0, marginBottom: 16 }}>
-              When a purchase order gets no confirmation, how long to wait before it becomes overdue.
-            </p>
-            <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12, flexWrap: "wrap" }}>
-              <span style={{ fontSize: 14 }}>Overdue after</span>
-              <input type="number" min={0} value={data.overdue_days} onChange={(e) => setData({ ...data, overdue_days: Number(e.target.value) })} style={numInput} />
-              <span style={{ fontSize: 14, color: "#64748B" }}>business days</span>
-            </div>
-            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-              <span style={{ fontSize: 14 }}>Second reminder after another</span>
-              <input type="number" min={0} value={data.level2_days} onChange={(e) => setData({ ...data, level2_days: Number(e.target.value) })} style={numInput} />
-              <span style={{ fontSize: 14, color: "#64748B" }}>business days</span>
-            </div>
-            <div style={{ marginTop: 16 }}>
-              <Button size="sm" onClick={save} disabled={saving}>
-                {saving ? <Loader2 className="animate-spin" /> : saved ? <Check /> : null}
-                {saved ? "Saved" : "Save"}
-              </Button>
-            </div>
-          </Panel>
-
-          {/* Intake */}
-          <Panel style={{ padding: 20 }}>
-            <h3 style={{ fontSize: 15, fontWeight: 600, margin: 0, marginBottom: 4 }}>Intake</h3>
-            <p style={{ fontSize: 13, color: "#64748B", marginTop: 0, marginBottom: 14 }}>
-              Suppliers forward order confirmations to this address; they appear in the Inbox automatically.
-            </p>
-            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-              <code style={{ flex: 1, padding: "9px 12px", background: "#F1F5F9", borderRadius: 8, fontSize: 13.5, color: "#0F172A" }}>{data.intakeEmail}</code>
-              <Button size="sm" variant="outline" onClick={() => { navigator.clipboard.writeText(data.intakeEmail); setCopied(true); setTimeout(() => setCopied(false), 2000); }}>
-                {copied ? <Check /> : <Copy />} {copied ? "Copied" : "Copy"}
-              </Button>
-            </div>
-          </Panel>
+    <div style={{ display: "flex", minHeight: "calc(100vh - 56px)" }}>
+      {/* section rail */}
+      <nav style={{ width: 220, borderRight: "1px solid #E2E8F0", background: "#F5F5F5", padding: "20px 10px" }}>
+        <div style={{ fontSize: 12, fontWeight: 600, color: "#94A3B8", letterSpacing: 1, textTransform: "uppercase", padding: "0 8px 10px" }}>
+          Settings
         </div>
-      )}
+        {SECTIONS.map((s) => (
+          <button
+            key={s.key}
+            onClick={() => setSection(s.key)}
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 10,
+              width: "100%",
+              padding: "9px 10px",
+              marginBottom: 2,
+              borderRadius: 8,
+              border: "none",
+              cursor: "pointer",
+              fontSize: 14,
+              textAlign: "left",
+              color: section === s.key ? "#0F172A" : "#64748B",
+              background: section === s.key ? "#FFFFFF" : "transparent",
+              borderLeft: section === s.key ? "2px solid #3D38FF" : "2px solid transparent",
+              fontWeight: section === s.key ? 600 : 500,
+              boxShadow: section === s.key ? "0 1px 3px rgba(15,23,42,0.06)" : "none",
+            }}
+          >
+            {s.icon}
+            {s.label}
+          </button>
+        ))}
+      </nav>
+
+      <div style={{ flex: 1, padding: 32, maxWidth: 720 }}>
+        {section === "profile" && <ProfileSection profile={profile} />}
+        {section === "company" && <CompanySection company={company} isOwner={isOwner} />}
+        {section === "team" && <TeamSection members={members} isOwner={isOwner} />}
+        {section === "mapping" && (
+          <>
+            <h2 style={h2}>SAP column mapping</h2>
+            <p style={sub}>Map your SAP export&apos;s column headers to AB Agent&apos;s fields.</p>
+            <MappingEditor />
+          </>
+        )}
+      </div>
     </div>
   );
 }
 
-const numInput: React.CSSProperties = { width: 64, padding: "7px 10px", border: "1px solid #E2E8F0", borderRadius: 8, fontSize: 14, textAlign: "center" };
+function ProfileSection({ profile }: { profile: Props["profile"] }) {
+  const [state, action, pending] = useActionState<ActionResult, FormData>(updateProfileAction, {});
+  return (
+    <>
+      <h2 style={h2}>Your profile</h2>
+      <p style={sub}>This name appears on decisions and in the top bar.</p>
+      <Panel style={{ padding: 20, maxWidth: 460 }}>
+        <form action={action}>
+          <label style={label}>Name</label>
+          <input name="name" defaultValue={profile.name ?? ""} style={input} />
+          <label style={label}>Email</label>
+          <input value={profile.email ?? ""} disabled style={{ ...input, background: "#F1F5F9", color: "#64748B" }} />
+          <div style={{ marginTop: 8, fontSize: 12, color: "#94A3B8" }}>Role: {profile.role}</div>
+          <div style={{ marginTop: 16 }}>
+            <SaveButton pending={pending} ok={state.ok} />
+          </div>
+        </form>
+      </Panel>
+    </>
+  );
+}
+
+function CompanySection({ company, isOwner }: { company: Props["company"]; isOwner: boolean }) {
+  const [state, action, pending] = useActionState<ActionResult, FormData>(updateCompanyAction, {});
+  return (
+    <>
+      <h2 style={h2}>Company</h2>
+      <p style={sub}>Company details, intake address, and overdue deadlines.</p>
+      <Panel style={{ padding: 20, maxWidth: 520 }}>
+        <form action={action}>
+          <label style={label}>Company name</label>
+          <input name="name" defaultValue={company.name} disabled={!isOwner} style={input} />
+
+          <label style={label}>Intake email (suppliers forward confirmations here)</label>
+          <input name="intake_email" defaultValue={company.intakeEmail ?? ""} disabled={!isOwner} style={{ ...input, fontFamily: "var(--font-jetbrains-mono, monospace)" }} />
+
+          <div style={{ display: "flex", gap: 16, marginTop: 4 }}>
+            <div style={{ flex: 1 }}>
+              <label style={label}>Overdue after (business days)</label>
+              <input name="overdue_days" type="number" min={0} defaultValue={company.overdueDays} disabled={!isOwner} style={input} />
+            </div>
+            <div style={{ flex: 1 }}>
+              <label style={label}>2nd reminder after (more days)</label>
+              <input name="level2_days" type="number" min={0} defaultValue={company.level2Days} disabled={!isOwner} style={input} />
+            </div>
+          </div>
+
+          {state.error && <p style={err}>{state.error}</p>}
+          {isOwner ? (
+            <div style={{ marginTop: 16 }}>
+              <SaveButton pending={pending} ok={state.ok} />
+            </div>
+          ) : (
+            <p style={{ ...sub, marginTop: 14 }}>Only the owner can change company settings.</p>
+          )}
+        </form>
+      </Panel>
+    </>
+  );
+}
+
+function TeamSection({ members, isOwner }: { members: Member[]; isOwner: boolean }) {
+  const [addState, addAction, adding] = useActionState<ActionResult, FormData>(addMemberAction, {});
+  const [rmState, rmAction] = useActionState<ActionResult, FormData>(removeMemberAction, {});
+  return (
+    <>
+      <h2 style={h2}>Team</h2>
+      <p style={sub}>People in your company who can use AB Agent.</p>
+
+      <Panel style={{ padding: 0, maxWidth: 560, overflow: "hidden" }}>
+        {members.map((m, i) => (
+          <div
+            key={m.id}
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 12,
+              padding: "12px 16px",
+              borderTop: i === 0 ? "none" : "1px solid #EEF1F6",
+            }}
+          >
+            <div style={{ width: 30, height: 30, borderRadius: "50%", background: "#3D38FF", color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12, fontWeight: 600 }}>
+              {(m.name || m.email || "?").charAt(0).toUpperCase()}
+            </div>
+            <div style={{ flex: 1 }}>
+              <div style={{ fontSize: 14, fontWeight: 500, color: "#0F172A" }}>{m.name || m.email}</div>
+              <div style={{ fontSize: 12, color: "#94A3B8" }}>{m.email}</div>
+            </div>
+            <span style={{ fontSize: 11, fontWeight: 600, color: m.role === "owner" ? "#3D38FF" : "#94A3B8", textTransform: "uppercase" }}>{m.role}</span>
+            {isOwner && m.role !== "owner" && (
+              <form action={rmAction}>
+                <input type="hidden" name="userId" value={m.id} />
+                <button type="submit" title="Remove" style={{ border: "none", background: "transparent", cursor: "pointer", color: "#DC2626", display: "flex" }}>
+                  <Trash2 size={16} />
+                </button>
+              </form>
+            )}
+          </div>
+        ))}
+      </Panel>
+      {rmState.error && <p style={err}>{rmState.error}</p>}
+
+      {isOwner && (
+        <Panel style={{ padding: 20, maxWidth: 560, marginTop: 18 }}>
+          <h3 style={{ fontSize: 15, fontWeight: 600, margin: 0, marginBottom: 12 }}>Add a teammate</h3>
+          <form action={addAction}>
+            <div style={{ display: "flex", gap: 12 }}>
+              <div style={{ flex: 1 }}>
+                <label style={label}>Name</label>
+                <input name="name" style={input} />
+              </div>
+              <div style={{ flex: 1 }}>
+                <label style={label}>Email</label>
+                <input name="email" type="email" required style={input} />
+              </div>
+            </div>
+            <label style={label}>Temporary password (min. 8 chars)</label>
+            <input name="password" type="text" required minLength={8} style={input} placeholder="They can change it later" />
+            {addState.error && <p style={err}>{addState.error}</p>}
+            <div style={{ marginTop: 14 }}>
+              <Button size="sm" disabled={adding}>
+                {adding ? <Loader2 className="animate-spin" size={15} /> : null} Add teammate
+              </Button>
+            </div>
+          </form>
+        </Panel>
+      )}
+    </>
+  );
+}
+
+function SaveButton({ pending, ok }: { pending: boolean; ok?: boolean }) {
+  return (
+    <Button size="sm" disabled={pending}>
+      {pending ? <Loader2 className="animate-spin" size={15} /> : ok ? <Check size={15} /> : null}
+      {ok ? "Saved" : "Save"}
+    </Button>
+  );
+}
+
+const h2: React.CSSProperties = { fontSize: 22, fontWeight: 700, margin: 0, marginBottom: 6 };
+const sub: React.CSSProperties = { fontSize: 13, color: "#64748B", marginTop: 0, marginBottom: 18 };
+const label: React.CSSProperties = { display: "block", fontSize: 12, fontWeight: 600, color: "#64748B", margin: "12px 0 6px" };
+const input: React.CSSProperties = { width: "100%", padding: "9px 11px", border: "1px solid #E2E8F0", borderRadius: 8, fontSize: 14, color: "#0F172A", boxSizing: "border-box" };
+const err: React.CSSProperties = { fontSize: 13, color: "#DC2626", marginTop: 12, marginBottom: 0 };

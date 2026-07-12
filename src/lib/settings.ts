@@ -1,14 +1,16 @@
 import "server-only";
 import { getSupabase } from "@/lib/supabase";
+import { getCompanyId } from "@/lib/tenant";
 import { DEFAULT_MAPPING, type ColumnMapping } from "@/lib/sap/mapping";
 
-// The active SAP column mapping. Stored in one row so a customer's export can be
-// adapted in one place; falls back to DEFAULT_MAPPING if none saved.
+// The active SAP column mapping. Stored per company so each customer's export can
+// be adapted independently; falls back to DEFAULT_MAPPING if none saved.
 export async function getActiveMapping(): Promise<ColumnMapping> {
   const sb = getSupabase();
   const { data } = await sb
     .from("column_mappings")
     .select("*")
+    .eq("company_id", getCompanyId())
     .eq("is_active", true)
     .order("updated_at", { ascending: false })
     .limit(1);
@@ -27,8 +29,14 @@ export async function getActiveMapping(): Promise<ColumnMapping> {
 
 export async function saveMapping(m: ColumnMapping): Promise<void> {
   const sb = getSupabase();
-  await sb.from("column_mappings").update({ is_active: false }).eq("is_active", true);
+  const cid = getCompanyId();
+  await sb
+    .from("column_mappings")
+    .update({ is_active: false })
+    .eq("company_id", cid)
+    .eq("is_active", true);
   await sb.from("column_mappings").insert({
+    company_id: cid,
     name: "default",
     delimiter: m.delimiter,
     decimal_sep: m.decimal_sep,
@@ -47,29 +55,29 @@ export interface Deadlines {
 
 export const DEFAULT_DEADLINES: Deadlines = { overdue_days: 3, level2_days: 3 };
 
+// Deadlines live on the company row (single source of truth per tenant).
 export async function getDeadlines(): Promise<Deadlines> {
   const sb = getSupabase();
   const { data } = await sb
-    .from("app_settings")
+    .from("companies")
     .select("overdue_days, level2_days")
-    .eq("is_active", true)
-    .order("updated_at", { ascending: false })
-    .limit(1);
-  if (data && data.length) {
-    return {
-      overdue_days: data[0].overdue_days ?? DEFAULT_DEADLINES.overdue_days,
-      level2_days: data[0].level2_days ?? DEFAULT_DEADLINES.level2_days,
-    };
-  }
-  return DEFAULT_DEADLINES;
+    .eq("id", getCompanyId())
+    .limit(1)
+    .single();
+  return {
+    overdue_days: data?.overdue_days ?? DEFAULT_DEADLINES.overdue_days,
+    level2_days: data?.level2_days ?? DEFAULT_DEADLINES.level2_days,
+  };
 }
 
 export async function saveDeadlines(d: Deadlines): Promise<void> {
   const sb = getSupabase();
-  await sb.from("app_settings").update({ is_active: false }).eq("is_active", true);
-  await sb.from("app_settings").insert({
-    overdue_days: Math.max(0, Math.round(d.overdue_days)),
-    level2_days: Math.max(0, Math.round(d.level2_days)),
-    is_active: true,
-  });
+  await sb
+    .from("companies")
+    .update({
+      overdue_days: Math.max(0, Math.round(d.overdue_days)),
+      level2_days: Math.max(0, Math.round(d.level2_days)),
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", getCompanyId());
 }

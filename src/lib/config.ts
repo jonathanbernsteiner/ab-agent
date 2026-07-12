@@ -1,4 +1,7 @@
 // Central env access. Import from here so a missing var fails loudly in one place.
+// server-only: these accessors read secrets (service-role key, API key). The
+// guard throws at build time if this module is ever pulled into a client bundle.
+import "server-only";
 
 function required(name: string): string {
   const v = process.env[name];

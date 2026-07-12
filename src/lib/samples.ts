@@ -107,8 +107,19 @@ function wrapped(ctx: Ctx, text: string, opts: { size?: number; mono?: boolean; 
   if (cur) line(ctx, cur, { size, mono: opts.mono });
 }
 
+// A fixed epoch for all generated sample metadata. pdf-lib otherwise stamps the
+// PDF info dict with `new Date()` on every build, so the bytes — and therefore
+// the content hash — would differ each run and a re-seed would never dedupe
+// (and would needlessly re-extract). Pinning these makes sample bytes stable,
+// so the demo's dedupe story holds and a non-reset re-seed is idempotent.
+const SAMPLE_EPOCH = new Date("2026-07-01T00:00:00.000Z");
+
 async function newDoc() {
   const doc = await PDFDocument.create();
+  doc.setCreationDate(SAMPLE_EPOCH);
+  doc.setModificationDate(SAMPLE_EPOCH);
+  doc.setProducer("ab-agent-samples");
+  doc.setCreator("ab-agent-samples");
   const page = doc.addPage([595, 842]); // A4
   const font = await doc.embedFont(StandardFonts.Helvetica);
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);

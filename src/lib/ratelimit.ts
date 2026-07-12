@@ -1,24 +1,33 @@
-// Best-effort in-memory rate limiter (per-process). Fine for a single instance
-// / demo; swap for a shared store (Upstash) if scaled horizontally.
+import "server-only";
+import { getSupabase } from "@/lib/supabase";
 
-const buckets = new Map<string, { count: number; resetAt: number }>();
-
-export function rateLimit(
+// Shared, atomic rate limiter backed by Postgres (the rate_limit_hit RPC), so a
+// limit holds across all serverless instances — unlike a per-process Map, which
+// each cold instance resets. Fails OPEN if the limiter itself errors: a limiter
+// outage must not take down legitimate traffic.
+export async function rateLimit(
   key: string,
   limit = 20,
-  windowMs = 60_000,
-): { ok: boolean; remaining: number; retryAfter: number } {
-  const now = Date.now();
-  const b = buckets.get(key);
-  if (!b || b.resetAt < now) {
-    buckets.set(key, { count: 1, resetAt: now + windowMs });
-    return { ok: true, remaining: limit - 1, retryAfter: 0 };
+  windowSeconds = 60,
+): Promise<{ ok: boolean; remaining: number; retryAfter: number }> {
+  try {
+    const sb = getSupabase();
+    const { data, error } = await sb.rpc("rate_limit_hit", {
+      p_bucket: key,
+      p_limit: limit,
+      p_window_seconds: windowSeconds,
+    });
+    if (error || !Array.isArray(data) || data.length === 0) {
+      return { ok: true, remaining: limit, retryAfter: 0 };
+    }
+    const row = data[0] as { allowed: boolean; remaining: number; reset_at: string };
+    const retryAfter = row.allowed
+      ? 0
+      : Math.max(1, Math.ceil((new Date(row.reset_at).getTime() - Date.now()) / 1000));
+    return { ok: row.allowed, remaining: row.remaining, retryAfter };
+  } catch {
+    return { ok: true, remaining: limit, retryAfter: 0 };
   }
-  if (b.count >= limit) {
-    return { ok: false, remaining: 0, retryAfter: Math.ceil((b.resetAt - now) / 1000) };
-  }
-  b.count++;
-  return { ok: true, remaining: limit - b.count, retryAfter: 0 };
 }
 
 export function clientKey(req: Request, tag: string): string {

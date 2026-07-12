@@ -2,13 +2,18 @@ import { NextResponse } from "next/server";
 import { ingestDocument } from "@/lib/pipeline";
 import { MAX_UPLOAD_BYTES } from "@/lib/config";
 import { rateLimit, clientKey } from "@/lib/ratelimit";
+import { sessionCompanyId } from "@/lib/auth/guard";
+import { runWithCompany } from "@/lib/tenant";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 export async function POST(req: Request) {
-  const rl = rateLimit(clientKey(req, "upload"), 20);
+  const companyId = await sessionCompanyId();
+  if (!companyId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  return runWithCompany(companyId, async () => {
+  const rl = await rateLimit(clientKey(req, "upload"), 20);
   if (!rl.ok) {
     return NextResponse.json(
       { error: "Zu viele Uploads. Bitte kurz warten." },
@@ -16,8 +21,18 @@ export async function POST(req: Request) {
     );
   }
 
+  let form: FormData;
   try {
-    const form = await req.formData();
+    form = await req.formData();
+  } catch {
+    // No/invalid multipart body — a client error, not a server fault.
+    return NextResponse.json(
+      { error: "Ungültiger Upload (kein Formular-Body)." },
+      { status: 400 },
+    );
+  }
+
+  try {
     const files = form.getAll("file").filter((f): f is File => f instanceof File);
     if (files.length === 0) {
       return NextResponse.json({ error: "Keine Datei übermittelt." }, { status: 400 });
@@ -62,4 +77,5 @@ export async function POST(req: Request) {
       { status: 500 },
     );
   }
+  });
 }

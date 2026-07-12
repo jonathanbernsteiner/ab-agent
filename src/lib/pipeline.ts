@@ -5,6 +5,7 @@ import { config } from "@/lib/config";
 import { sha256Hex, normalizeForHash } from "@/lib/hash";
 import { storeDocument } from "@/lib/supabase";
 import { getSupabase } from "@/lib/supabase";
+import { getCompanyId } from "@/lib/tenant";
 import {
   findAbByHash,
   getActivePoLines,
@@ -59,11 +60,12 @@ export async function ingestDocument(input: IngestInput): Promise<IngestResult> 
     };
   }
 
-  // 2) Store the original, if we have bytes.
+  // 2) Store the original, if we have bytes. Paths are prefixed by company so
+  // tenants never collide and a reset can purge just this company's objects.
   let storagePath: string | null = null;
   if (input.bytes) {
     const safe = (input.filename ?? "dokument.pdf").replace(/[^\w.\-]+/g, "_");
-    storagePath = `${contentHash.slice(0, 12)}-${safe}`;
+    storagePath = `${getCompanyId()}/${contentHash.slice(0, 12)}-${safe}`;
     try {
       await storeDocument(
         storagePath,
@@ -97,22 +99,47 @@ export async function ingestDocument(input: IngestInput): Promise<IngestResult> 
   }
 
   // 5) Persist everything (nothing is ever deleted).
-  const abId = await persistAb({
-    contentHash,
-    source: input.source,
-    sourceMeta: input.sourceMeta,
-    storagePath,
-    originalFilename: input.filename ?? null,
-    mimeType: input.mimeType ?? null,
-    abNumber: extraction.ab_number,
-    supplier: extraction.supplier,
-    poNumber: extraction.po_number,
-    docKind,
-    model: config.anthropic.model(),
-    rawOutput: raw,
-    transcript,
-    match,
-  });
+  let abId: string;
+  try {
+    abId = await persistAb({
+      contentHash,
+      source: input.source,
+      sourceMeta: input.sourceMeta,
+      storagePath,
+      originalFilename: input.filename ?? null,
+      mimeType: input.mimeType ?? null,
+      abNumber: extraction.ab_number,
+      supplier: extraction.supplier,
+      poNumber: extraction.po_number,
+      docKind,
+      model: config.anthropic.model(),
+      rawOutput: raw,
+      transcript,
+      match,
+    });
+  } catch (err) {
+    // Lost a dedupe race: a concurrent ingest of the identical document inserted
+    // the abs row first (content_hash is unique). The abs insert is the first
+    // write in persistAb, so this path leaves no extraction/match orphans — fall
+    // back to the winner's record instead of surfacing a 500.
+    if (isUniqueViolation(err)) {
+      const winner = await findAbByHash(contentHash);
+      if (winner) {
+        return {
+          deduped: true,
+          abId: winner.id,
+          docKind: winner.doc_kind as IngestResult["docKind"],
+          bucket: null,
+          poNumber: winner.po_number,
+          supplier: winner.supplier,
+          abNumber: winner.ab_number,
+          match: null,
+          message: "Dieses Dokument wurde bereits verarbeitet (Duplikat).",
+        };
+      }
+    }
+    throw err;
+  }
 
   // 6) A reply/AB that resolves an overdue PO closes its chaser automatically.
   if (isAb && extraction.po_number && bucket !== "no_po") {
@@ -157,6 +184,7 @@ async function closeChasersForPo(poNumber: string): Promise<void> {
   const { data } = await sb
     .from("chasers")
     .select("id, history, status")
+    .eq("company_id", getCompanyId())
     .eq("po_number", poNumber)
     .neq("status", "resolved");
   for (const c of data ?? []) {
@@ -173,6 +201,15 @@ async function closeChasersForPo(poNumber: string): Promise<void> {
       })
       .eq("id", c.id);
   }
+}
+
+// Postgres unique-violation (SQLSTATE 23505), as surfaced by supabase-js.
+function isUniqueViolation(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) return false;
+  const code = (err as { code?: unknown }).code;
+  if (code === "23505") return true;
+  const message = (err as { message?: unknown }).message;
+  return typeof message === "string" && message.includes("duplicate key");
 }
 
 function bytesToText(bytes: Uint8Array): string {

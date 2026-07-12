@@ -24,8 +24,12 @@ export function findingLabelEn(f: Finding): string {
     }
     case "qty_mismatch":
       return `Qty ${d.confirmed} instead of ${d.ordered}`;
+    case "currency_mismatch":
+      return `Currency ${d.ab_currency} instead of ${d.po_currency}`;
     case "unconfirmed_date":
       return "No delivery date confirmed";
+    case "unconfirmed_line":
+      return "Line not confirmed by the supplier";
     case "extra_position":
       return "Position has no matching PO line";
     case "no_po_line":
@@ -56,8 +60,20 @@ export function findingsSummaryEn(findings: Finding[]): string {
       case "qty_mismatch":
         parts.push("Qty mismatch");
         break;
+      case "currency_mismatch":
+        parts.push("Currency mismatch");
+        break;
       case "unconfirmed_date":
         parts.push("No date confirmed");
+        break;
+      case "unconfirmed_line":
+        parts.push("Line not confirmed");
+        break;
+      case "extra_position":
+        parts.push("Extra position");
+        break;
+      case "no_po_line":
+        parts.push("Line not confirmed");
         break;
       default:
         parts.push(f.type);

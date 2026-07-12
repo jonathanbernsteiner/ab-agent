@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
+  LayoutDashboard,
   Inbox,
   Package,
   ArrowLeftRight,
@@ -13,6 +14,7 @@ import {
 import { navItems } from "@/lib/navigation";
 
 const iconMap: Record<string, LucideIcon> = {
+  LayoutDashboard,
   Inbox,
   Package,
   ArrowLeftRight,

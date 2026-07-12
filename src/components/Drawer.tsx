@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import {
-  X, Check, Copy, ArrowUpRight, Mail, AlarmClock, CheckCheck,
+  X, Check, Copy, Mail, AlarmClock, CheckCheck,
   ExternalLink, ChevronDown, Loader2, FileText, Package,
 } from "lucide-react";
 import { StatusPill } from "@/components/ui/panel";
@@ -40,7 +40,6 @@ export default function Drawer({
   }, [entry]);
 
   useEffect(() => {
-    // Fetch drawer data whenever the selected entry changes (external sync).
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (entry) load();
     else setData(null);
@@ -63,13 +62,10 @@ export default function Drawer({
 
   return (
     <>
-      <div
-        onClick={onClose}
-        style={{ position: "fixed", inset: 0, background: "rgba(15,23,42,0.35)", zIndex: 60 }}
-      />
+      <div onClick={onClose} style={{ position: "fixed", inset: 0, background: "rgba(15,23,42,0.35)", zIndex: 60 }} />
       <aside
         style={{
-          position: "fixed", top: 0, right: 0, bottom: 0, width: "min(560px, 94vw)",
+          position: "fixed", top: 0, right: 0, bottom: 0, width: "min(600px, 96vw)",
           background: "#FFFFFF", zIndex: 61, boxShadow: "-8px 0 24px rgba(0,0,0,0.12)",
           display: "flex", flexDirection: "column",
         }}
@@ -81,7 +77,7 @@ export default function Drawer({
         ) : data ? (
           <DrawerBody data={data} onClose={onClose} refresh={refresh} onNavigate={onNavigate} />
         ) : (
-          <div style={{ padding: 40 }}>Nicht gefunden.</div>
+          <div style={{ padding: 40 }}>Not found.</div>
         )}
       </aside>
     </>
@@ -119,14 +115,12 @@ function DrawerBody({
     setTimeout(() => setCopied(null), 2000);
   }
 
-  function pushbackText(): string {
-    const findings = unresolved.flatMap((l) => l.findings.map((f) => f.raw));
-    const d = buildPushback(
-      { po_number: data.poNumber ?? "", supplier: data.supplier, requested_date: requested },
-      findings,
-    );
-    return `Betreff: ${d.subject}\n\n${d.body}`;
-  }
+  const pushbackDraft = buildPushback(
+    { po_number: data.poNumber ?? "", supplier: data.supplier, requested_date: requested },
+    unresolved.flatMap((l) => l.findings.map((f) => f.raw)),
+    data.signature,
+    data.supplierEmail ?? "",
+  );
 
   return (
     <>
@@ -149,8 +143,7 @@ function DrawerBody({
           </button>
         </div>
 
-        {/* Cross-links */}
-        <div style={{ display: "flex", gap: 16, marginTop: 10 }}>
+        <div style={{ display: "flex", gap: 16, marginTop: 10, flexWrap: "wrap" }}>
           {data.entryType === "ab" && data.poNumber && (
             <button onClick={() => onNavigate({ type: "po", id: data.poNumber! })} style={linkBtn}>
               <Package size={13} /> belongs to PO {data.poNumber} →
@@ -177,59 +170,41 @@ function DrawerBody({
           </div>
         )}
 
-        {/* Line items */}
+        {/* Line items — one simple comparison table per position */}
         {data.lineItems.length > 0 && (
           <div style={{ marginBottom: 22 }}>
-            <SectionTitle>Line items</SectionTitle>
-            {unresolved.length > 1 && (
-              <div style={{ margin: "8px 0 12px" }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+              <SectionTitle>Line items</SectionTitle>
+              {unresolved.length > 1 && (
                 <Button size="sm" onClick={() => post("/api/decisions", { abId: data.abId, kind: "accept_all" }, "accept_all")} disabled={busy !== null}>
                   {busy === "accept_all" ? <Loader2 className="animate-spin" /> : <Check />} Accept all ({unresolved.length})
                 </Button>
-              </div>
-            )}
-            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              )}
+            </div>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 14, marginTop: 10 }}>
               {data.lineItems.map((l, i) => (
-                <div key={i} style={{ border: "1px solid #E2E8F0", borderRadius: 10, padding: 14 }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
-                    <span style={{ fontSize: 14, fontWeight: 600 }}>
-                      Item {l.position}{l.article ? ` · ${l.article}` : ""}
-                    </span>
-                    <StatusPill status={l.resolved ? "confirmed" : l.bucket === "deviation" ? "deviation" : "match"} />
-                  </div>
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(120px,1fr))", gap: 8, marginTop: 10, fontSize: 12, color: "#334155" }}>
-                    <KV k="Qty (PO / AB)" v={`${l.orderedQty ?? "–"} / ${l.extractedQty ?? "–"}`} />
-                    <KV k="Price (PO / AB)" v={`${money(l.unitPrice)} / ${money(l.extractedPrice)}`} />
-                    <KV k="Requested" v={formatEn(l.requestedDate)} />
-                    <KV k="Confirmed" v={formatEn(l.confirmedDate)} />
-                  </div>
-                  {l.findings.length > 0 && (
-                    <ul style={{ margin: "10px 0 0", padding: 0, listStyle: "none", display: "flex", flexDirection: "column", gap: 3 }}>
-                      {l.findings.map((f, j) => (
-                        <li key={j} style={{ fontSize: 13, color: l.resolved ? "#64748B" : "var(--warn)" }}>• {f.label}</li>
-                      ))}
-                    </ul>
-                  )}
-                  {!l.resolved && l.bucket === "deviation" && (
-                    <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
-                      <Button size="sm" onClick={() => post("/api/decisions", { poNumber: data.poNumber, position: l.position, abId: data.abId, kind: "accept", confirmedDate: l.confirmedDate, confirmedQty: l.extractedQty, confirmedPrice: l.extractedPrice }, `accept-${l.position}`)} disabled={busy !== null}>
-                        {busy === `accept-${l.position}` ? <Loader2 className="animate-spin" /> : <Check />} Accept
-                      </Button>
-                      <Button size="sm" variant="outline" onClick={() => post("/api/decisions", { poNumber: data.poNumber, position: l.position, abId: data.abId, kind: "escalate" }, `esc-${l.position}`)} disabled={busy !== null}>
-                        {busy === `esc-${l.position}` ? <Loader2 className="animate-spin" /> : <ArrowUpRight />} Escalate
-                      </Button>
-                    </div>
-                  )}
-                </div>
+                <LineItemCard
+                  key={i}
+                  l={l}
+                  busy={busy}
+                  onAccept={() =>
+                    post("/api/decisions", { poNumber: data.poNumber, position: l.position, abId: data.abId, kind: "accept", confirmedDate: l.confirmedDate, confirmedQty: l.extractedQty, confirmedPrice: l.extractedPrice }, `accept-${l.position}`)
+                  }
+                />
               ))}
             </div>
-            {unresolved.length > 0 && (
-              <div style={{ marginTop: 12 }}>
-                <Button size="sm" variant="outline" onClick={() => copy(pushbackText(), "pushback")}>
-                  {copied === "pushback" ? <Check /> : <Copy />} {copied === "pushback" ? "Copied" : "Copy pushback email"}
-                </Button>
-              </div>
-            )}
+          </div>
+        )}
+
+        {/* Push-back email — one message covering all open deviations */}
+        {unresolved.length > 0 && (
+          <div style={{ marginBottom: 22 }}>
+            <SectionTitle>Push back to supplier</SectionTitle>
+            <p style={{ fontSize: 12.5, color: "#64748B", margin: "6px 0 8px" }}>
+              Ask the supplier to fix the deviations above. Nothing is sent automatically — copy it or open it in your mail client.
+            </p>
+            <EmailComposer draft={pushbackDraft} tag="pushback" copy={copy} copied={copied} />
           </div>
         )}
 
@@ -238,15 +213,13 @@ function DrawerBody({
           <OverdueBlock data={data} post={post} copy={copy} copied={copied} busy={busy} />
         )}
 
-        {/* Show extraction */}
+        {/* What AB Agent read */}
         {data.extraction != null && (
           <div style={{ marginBottom: 22 }}>
             <button onClick={() => setShowExtraction((s) => !s)} style={{ ...linkBtn, fontSize: 13, fontWeight: 600, color: "#0F172A" }}>
-              <ChevronDown size={14} style={{ transform: showExtraction ? "rotate(180deg)" : "none", transition: "transform .15s" }} /> Show extraction
+              <ChevronDown size={14} style={{ transform: showExtraction ? "rotate(180deg)" : "none", transition: "transform .15s" }} /> What AB Agent read from the document
             </button>
-            {showExtraction && (
-              <pre style={preStyle}>{JSON.stringify(data.extraction, null, 2)}</pre>
-            )}
+            {showExtraction && <pre style={preStyle}>{JSON.stringify(data.extraction, null, 2)}</pre>}
           </div>
         )}
 
@@ -268,32 +241,129 @@ function DrawerBody({
   );
 }
 
+// One position as a plain 3-column comparison table (Field · Ordered · Confirmed).
+function LineItemCard({
+  l, busy, onAccept,
+}: {
+  l: DrawerData["lineItems"][number];
+  busy: string | null;
+  onAccept: () => void;
+}) {
+  const deviating = !l.resolved && l.bucket === "deviation";
+  const rows: { field: string; ordered: string; confirmed: string; diff: boolean }[] = [
+    { field: "Quantity", ordered: numOr(l.orderedQty), confirmed: numOr(l.extractedQty), diff: l.orderedQty != null && l.extractedQty != null && l.orderedQty !== l.extractedQty },
+    { field: "Unit price", ordered: money(l.unitPrice), confirmed: money(l.extractedPrice), diff: l.unitPrice != null && l.extractedPrice != null && Math.abs(l.unitPrice - l.extractedPrice) > 0.001 },
+    { field: "Delivery", ordered: formatEn(l.requestedDate), confirmed: formatEn(l.confirmedDate), diff: !!l.requestedDate && !!l.confirmedDate && l.requestedDate !== l.confirmedDate },
+  ];
+
+  return (
+    <div style={{ border: "1px solid #E2E8F0", borderRadius: 10, overflow: "hidden" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, padding: "10px 14px", background: "#F8FAFC", borderBottom: "1px solid #EEF1F6" }}>
+        <span style={{ fontSize: 14, fontWeight: 600 }}>Item {l.position}{l.article ? ` · ${l.article}` : ""}</span>
+        <StatusPill status={l.resolved ? "confirmed" : l.bucket === "deviation" ? "deviation" : "match"} />
+      </div>
+
+      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+        <thead>
+          <tr style={{ color: "#94A3B8", fontSize: 11, textTransform: "uppercase", letterSpacing: 0.4 }}>
+            <th style={{ ...td, textAlign: "left", fontWeight: 600 }}>Field</th>
+            <th style={{ ...td, textAlign: "left", fontWeight: 600 }}>Ordered (PO)</th>
+            <th style={{ ...td, textAlign: "left", fontWeight: 600 }}>Confirmed (AB)</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.field}>
+              <td style={{ ...td, color: "#64748B" }}>{r.field}</td>
+              <td style={td}>{r.ordered}</td>
+              <td style={{ ...td, fontWeight: r.diff ? 700 : 400, color: r.diff ? "var(--warn, #B45309)" : "#0F172A", background: r.diff ? "var(--warn-bg, #FEF3C7)" : "transparent" }}>
+                {r.confirmed}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+
+      {l.findings.length > 0 && (
+        <div style={{ padding: "8px 14px", borderTop: "1px solid #EEF1F6", display: "flex", flexWrap: "wrap", gap: "4px 12px" }}>
+          {l.findings.map((f, j) => (
+            <span key={j} style={{ fontSize: 12.5, color: l.resolved ? "#64748B" : "var(--warn, #B45309)" }}>• {f.label}</span>
+          ))}
+        </div>
+      )}
+
+      {deviating && (
+        <div style={{ padding: "10px 14px", borderTop: "1px solid #EEF1F6" }}>
+          <Button size="sm" onClick={onAccept} disabled={busy !== null}>
+            {busy === `accept-${l.position}` ? <Loader2 className="animate-spin" /> : <Check />} Accept confirmation
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Editable To / Subject / Body with Copy + Open-in-mail. Used for pushback and chaser.
+function EmailComposer({
+  draft, tag, copy, copied, children,
+}: {
+  draft: { to: string; subject: string; body: string };
+  tag: string;
+  copy: (text: string, tag: string) => void;
+  copied: string | null;
+  children?: React.ReactNode;
+}) {
+  const [to, setTo] = useState(draft.to);
+  const [subject, setSubject] = useState(draft.subject);
+  const [body, setBody] = useState(draft.body);
+
+  const mailto = `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  const full = `To: ${to}\nSubject: ${subject}\n\n${body}`;
+
+  return (
+    <div style={{ marginTop: 8 }}>
+      <label style={fieldLabel}>To</label>
+      <input value={to} onChange={(e) => setTo(e.target.value)} placeholder="supplier@example.com" style={inputStyle} />
+      <label style={fieldLabel}>Subject</label>
+      <input value={subject} onChange={(e) => setSubject(e.target.value)} style={{ ...inputStyle, fontWeight: 600 }} />
+      <label style={fieldLabel}>Message</label>
+      <textarea value={body} onChange={(e) => setBody(e.target.value)} rows={9} style={{ ...inputStyle, resize: "vertical", fontFamily: "var(--font-jetbrains-mono), monospace", fontSize: 12.5 }} />
+      <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap", position: "relative" }}>
+        <Button size="sm" variant="outline" onClick={() => copy(full, tag)}>
+          {copied === tag ? <Check /> : <Copy />} {copied === tag ? "Copied" : "Copy email"}
+        </Button>
+        <Button size="sm" asChild><a href={mailto}><Mail /> Open in mail client</a></Button>
+        {children}
+      </div>
+    </div>
+  );
+}
+
 function OverdueBlock({
   data, post, copy, copied, busy,
 }: {
   data: DrawerData;
   post: (url: string, body: unknown, tag: string) => Promise<void>;
-  copy: (text: string, tag: string) => Promise<void>;
+  copy: (text: string, tag: string) => void;
   copied: string | null;
   busy: string | null;
 }) {
-  const [subject, setSubject] = useState(data.overdue!.chaser.subject);
-  const [body, setBody] = useState(data.overdue!.chaser.body);
   const [snoozeOpen, setSnoozeOpen] = useState(false);
-  const mailto = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  const draft = {
+    to: data.supplierEmail ?? "",
+    subject: data.overdue!.chaser.subject,
+    body: data.overdue!.chaser.body,
+  };
 
   return (
     <div style={{ marginBottom: 22 }}>
       <SectionTitle>
         Chaser draft {data.overdue!.level === 2 && <span style={{ color: "var(--overdue)" }}>· level 2 (with deadline)</span>}
       </SectionTitle>
-      <input value={subject} onChange={(e) => setSubject(e.target.value)} style={{ ...inputStyle, marginTop: 8, fontWeight: 600 }} />
-      <textarea value={body} onChange={(e) => setBody(e.target.value)} rows={9} style={{ ...inputStyle, marginTop: 8, resize: "vertical", fontFamily: "var(--font-jetbrains-mono), monospace", fontSize: 12.5 }} />
-      <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap", position: "relative" }}>
-        <Button size="sm" onClick={() => copy(`Betreff: ${subject}\n\n${body}`, "chaser")}>
-          {copied === "chaser" ? <Check /> : <Copy />} {copied === "chaser" ? "Copied" : "Copy email"}
-        </Button>
-        <Button size="sm" variant="outline" asChild><a href={mailto}><Mail /> Open in mail client</a></Button>
+      <p style={{ fontSize: 12.5, color: "#64748B", margin: "6px 0 0" }}>
+        No confirmation for {data.overdue!.businessDaysWaiting} business days. Remind the supplier, or snooze / resolve.
+      </p>
+      <EmailComposer draft={draft} tag="chaser" copy={copy} copied={copied}>
         <div style={{ position: "relative" }}>
           <Button size="sm" variant="outline" onClick={() => setSnoozeOpen((s) => !s)} disabled={busy !== null}>
             <AlarmClock /> Snooze <ChevronDown size={13} />
@@ -315,7 +385,7 @@ function OverdueBlock({
         <Button size="sm" variant="ghost" onClick={() => post("/api/chasers", { poNumber: data.poNumber, action: "resolve" }, "resolve")} disabled={busy !== null}>
           {busy === "resolve" ? <Loader2 className="animate-spin" /> : <CheckCheck />} Resolve
         </Button>
-      </div>
+      </EmailComposer>
     </div>
   );
 }
@@ -323,14 +393,16 @@ function OverdueBlock({
 function SectionTitle({ children }: { children: React.ReactNode }) {
   return <div style={{ fontSize: 12, fontWeight: 700, color: "#94A3B8", textTransform: "uppercase", letterSpacing: 0.6 }}>{children}</div>;
 }
-function KV({ k, v }: { k: string; v: string }) {
-  return <div><div style={{ color: "#94A3B8", fontSize: 11 }}>{k}</div><div style={{ fontWeight: 600 }}>{v}</div></div>;
-}
 function money(n: number | null): string {
-  return n == null ? "–" : n.toFixed(2);
+  return n == null ? "–" : `€${n.toFixed(2)}`;
+}
+function numOr(n: number | null): string {
+  return n == null ? "–" : String(n);
 }
 
 const linkBtn: React.CSSProperties = { display: "inline-flex", alignItems: "center", gap: 5, background: "transparent", border: "none", cursor: "pointer", color: "var(--primary)", fontSize: 12.5, padding: 0 };
-const inputStyle: React.CSSProperties = { width: "100%", padding: "8px 10px", border: "1px solid #E2E8F0", borderRadius: 8, fontSize: 13.5, color: "#0F172A", background: "#FFFFFF" };
+const inputStyle: React.CSSProperties = { width: "100%", padding: "8px 10px", border: "1px solid #E2E8F0", borderRadius: 8, fontSize: 13.5, color: "#0F172A", background: "#FFFFFF", boxSizing: "border-box", marginTop: 4 };
+const fieldLabel: React.CSSProperties = { display: "block", fontSize: 11, fontWeight: 600, color: "#94A3B8", marginTop: 10, textTransform: "uppercase", letterSpacing: 0.4 };
 const preStyle: React.CSSProperties = { marginTop: 10, padding: 14, background: "#F8FAFC", border: "1px solid #E2E8F0", borderRadius: 8, fontSize: 12, fontFamily: "var(--font-jetbrains-mono), monospace", whiteSpace: "pre-wrap", color: "#334155", maxHeight: 320, overflow: "auto" };
 const menuItem: React.CSSProperties = { display: "block", width: "100%", textAlign: "left", padding: "8px 12px", background: "transparent", border: "none", cursor: "pointer", fontSize: 13, color: "#334155" };
+const td: React.CSSProperties = { padding: "7px 14px", borderBottom: "1px solid #F1F5F9", textAlign: "left" };

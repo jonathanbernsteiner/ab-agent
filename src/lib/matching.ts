@@ -68,10 +68,13 @@ function resolvePoLine(
     );
     if (byArt) return byArt;
   }
-  // 3) positional fallback
+  // 3) positional fallback — only the SAME ordinal among the still-free lines.
+  // (Never a blind `free[0]` catch-all: an extracted position that matches no
+  // PO position number and no article must not be force-bound to an unrelated
+  // line, which would manufacture spurious qty/price/date deviations against it
+  // and hide the genuinely-unconfirmed line.)
   const free = poLines.filter((p) => !used.has(p.id!));
-  if (free[index]) return free[index];
-  return free[0] ?? null;
+  return free[index] ?? null;
 }
 
 export function matchAb(extraction: Extraction, poLines: PoLine[]): MatchResult {
@@ -164,6 +167,26 @@ export function matchAb(extraction: Extraction, poLines: PoLine[]): MatchResult 
       }
     }
 
+    // Currency — a different confirmed currency is a deviation on its own: a
+    // price of "100 USD" is not "100 EUR" even though the numbers are equal, so
+    // this must be caught before/independent of the numeric-delta check.
+    const poCurrency = po?.currency ?? null;
+    if (
+      poCurrency &&
+      ep.currency &&
+      poCurrency.toUpperCase() !== ep.currency.toUpperCase()
+    ) {
+      findings.push({
+        type: "currency_mismatch",
+        severity: "warn",
+        human: `Währung ${ep.currency.toUpperCase()} statt ${poCurrency.toUpperCase()}`,
+        detail: {
+          po_currency: poCurrency.toUpperCase(),
+          ab_currency: ep.currency.toUpperCase(),
+        },
+      });
+    }
+
     // Price — 0.5% tolerance, then a % delta.
     if (poPrice != null && ep.unit_price != null && poPrice !== 0) {
       const delta = ep.unit_price - poPrice;
@@ -194,6 +217,35 @@ export function matchAb(extraction: Extraction, poLines: PoLine[]): MatchResult 
       findings,
     });
   });
+
+  // Active PO lines that NO extracted position resolved to were not confirmed by
+  // this AB. Surface them as deviations instead of dropping them silently — a
+  // supplier confirming 1 of 3 ordered lines must not read as a clean match.
+  // (For multi-AB POs, a later AB confirms the rest and clears these.)
+  for (const po of poLines) {
+    if (po.id && used.has(po.id)) continue;
+    positions.push({
+      position: po.position ?? null,
+      po_id: po.id ?? null,
+      article: po.article ?? null,
+      ordered_qty: po.ordered_qty ?? null,
+      extracted_qty: null,
+      unit_price: po.unit_price ?? null,
+      extracted_price: null,
+      requested_date: po.requested_date ?? null,
+      confirmed_date: null,
+      partials: [],
+      bucket: "deviation",
+      findings: [
+        {
+          type: "unconfirmed_line",
+          severity: "warn",
+          human: `Position ${po.position ?? "?"} nicht bestätigt`,
+          detail: { position: po.position, article: po.article },
+        },
+      ],
+    });
+  }
 
   const overall = positions.some((p) => p.bucket === "deviation")
     ? "deviation"

@@ -76,6 +76,7 @@ class FakeQuery implements PromiseLike<{ data: unknown; error: unknown }> {
   private filters: Filter[] = [];
   private orderBy: { col: string; ascending: boolean } | null = null;
   private limitN: number | null = null;
+  private rangeFromTo: { from: number; to: number } | null = null;
   private wantSingle = false;
   private returning = false;
 
@@ -124,6 +125,10 @@ class FakeQuery implements PromiseLike<{ data: unknown; error: unknown }> {
   }
   limit(n: number): this {
     this.limitN = n;
+    return this;
+  }
+  range(from: number, to: number): this {
+    this.rangeFromTo = { from, to };
     return this;
   }
   single(): this {
@@ -194,7 +199,13 @@ class FakeQuery implements PromiseLike<{ data: unknown; error: unknown }> {
         return ascending ? cmp : -cmp;
       });
     }
-    if (this.limitN != null) result = result.slice(0, this.limitN);
+    // PostgREST applies range (inclusive, 0-based) after ordering; limit is the
+    // fallback when no range was set.
+    if (this.rangeFromTo) {
+      result = result.slice(this.rangeFromTo.from, this.rangeFromTo.to + 1);
+    } else if (this.limitN != null) {
+      result = result.slice(0, this.limitN);
+    }
     if (this.wantSingle) return { data: result[0] ?? null, error: null };
     return { data: result, error: null };
   }

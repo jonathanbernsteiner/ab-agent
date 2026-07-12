@@ -1,5 +1,6 @@
 import "server-only";
 import { getSupabase, signedDocumentUrl } from "@/lib/supabase";
+import { getCompanyId } from "@/lib/tenant";
 import { todayIso, formatEn } from "@/lib/dates";
 import { getAcceptedKeys } from "@/lib/store";
 import { getAwaiting, getDigest } from "@/lib/readmodel";
@@ -40,16 +41,19 @@ function daysSince(iso: string | null): number {
 
 export async function getInbox(): Promise<InboxData> {
   const sb = getSupabase();
+  const cid = getCompanyId();
   const accepted = await getAcceptedKeys();
 
   // Confirmations: every AB + its (single) match.
   const { data: abs } = await sb
     .from("abs")
     .select("id, ab_number, supplier, po_number, doc_kind, received_at")
+    .eq("company_id", cid)
     .order("received_at", { ascending: false });
   const { data: matchesData } = await sb
     .from("matches")
-    .select("ab_id, po_number, overall_bucket, positions");
+    .select("ab_id, po_number, overall_bucket, positions")
+    .eq("company_id", cid);
   const matchByAb = new Map<string, { bucket: string; positions: PositionResult[]; po_number: string | null }>();
   for (const m of matchesData ?? []) {
     matchByAb.set(m.ab_id as string, {
@@ -163,15 +167,20 @@ export interface PoLineItemRow {
 
 export async function getPoLineItems(): Promise<PoLineItemRow[]> {
   const sb = getSupabase();
+  const cid = getCompanyId();
   const { data: pos } = await sb
     .from("pos")
     .select("po_number, position, supplier, article, ordered_qty, requested_date, confirmed_date, confirmed_source, status")
+    .eq("company_id", cid)
     .neq("status", "archived")
     .order("po_number", { ascending: true })
     .order("position", { ascending: true });
 
   const accepted = await getAcceptedKeys();
-  const { data: matchesData } = await sb.from("matches").select("po_number, positions");
+  const { data: matchesData } = await sb
+    .from("matches")
+    .select("po_number, positions")
+    .eq("company_id", cid);
   const matchPos = new Map<string, { bucket: string; confirmed_date: string | null }>();
   for (const m of matchesData ?? []) {
     for (const p of (m.positions as PositionResult[]) ?? []) {
@@ -262,17 +271,24 @@ export interface DrawerData {
   extraction: unknown;
   timeline: TimelineEvent[];
   crossLink: { abId: string | null; poNumber: string | null };
+  supplierEmail: string | null; // sender of the AB email, if it came by email
+  signature: { name: string | null; company: string | null };
 }
 
-export async function getDrawer(entry: { type: "ab"; id: string } | { type: "po"; poNumber: string }): Promise<DrawerData | null> {
+export async function getDrawer(
+  entry: { type: "ab"; id: string } | { type: "po"; poNumber: string },
+  signature: { name: string | null; company: string | null } = { name: null, company: null },
+): Promise<DrawerData | null> {
   const sb = getSupabase();
+  const cid = getCompanyId();
 
   let abId: string | null = null;
   let poNumber: string | null = null;
 
   if (entry.type === "ab") {
     abId = entry.id;
-    const { data: ab } = await sb.from("abs").select("po_number").eq("id", abId).limit(1).single();
+    const { data: ab } = await sb.from("abs").select("po_number").eq("company_id", cid).eq("id", abId).limit(1).single();
+    if (!ab) return null;
     poNumber = (ab?.po_number as string) ?? null;
   } else {
     poNumber = entry.poNumber;
@@ -280,6 +296,7 @@ export async function getDrawer(entry: { type: "ab"; id: string } | { type: "po"
     const { data: abList } = await sb
       .from("abs")
       .select("id, received_at")
+      .eq("company_id", cid)
       .eq("po_number", poNumber)
       .eq("doc_kind", "ab")
       .order("received_at", { ascending: false })
@@ -296,7 +313,7 @@ export async function getDrawer(entry: { type: "ab"; id: string } | { type: "po"
   let originalUrl: string | null = null;
 
   if (abId) {
-    const { data: ab } = await sb.from("abs").select("*").eq("id", abId).limit(1).single();
+    const { data: ab } = await sb.from("abs").select("*").eq("company_id", cid).eq("id", abId).limit(1).single();
     abRow = ab as Record<string, unknown>;
     const { data: ex } = await sb
       .from("extractions")
@@ -335,7 +352,7 @@ export async function getDrawer(entry: { type: "ab"; id: string } | { type: "po"
   else if (match?.overall_bucket === "no_po" || (abRow && abRow.doc_kind !== "ab")) context = "no_po";
 
   if (poNumber && !abId) {
-    const awaiting = await getAwaiting();
+    const awaiting = await getAwaiting(signature);
     const card = awaiting.overdue.find((o) => o.poNumber === poNumber);
     if (card) {
       context = "overdue";
@@ -378,16 +395,29 @@ export async function getDrawer(entry: { type: "ab"; id: string } | { type: "po"
     extraction,
     timeline,
     crossLink: { abId, poNumber },
+    supplierEmail:
+      abRow?.source === "email"
+        ? extractEmail((abRow?.source_meta as { from?: string } | null)?.from)
+        : null,
+    signature,
   };
+}
+
+function extractEmail(s: string | null | undefined): string | null {
+  if (!s) return null;
+  const m = s.match(/[^\s<>@,;]+@[^\s<>@,;]+/);
+  return m ? m[0] : null;
 }
 
 async function buildTimeline(poNumber: string): Promise<TimelineEvent[]> {
   const sb = getSupabase();
+  const cid = getCompanyId();
   const events: TimelineEvent[] = [];
 
   const { data: abList } = await sb
     .from("abs")
     .select("id, source, received_at")
+    .eq("company_id", cid)
     .eq("po_number", poNumber);
   const abIds = (abList ?? []).map((a) => a.id as string);
   for (const a of abList ?? []) {
@@ -408,6 +438,7 @@ async function buildTimeline(poNumber: string): Promise<TimelineEvent[]> {
   const { data: decs } = await sb
     .from("decisions")
     .select("created_at, kind, position, confirmed_date")
+    .eq("company_id", cid)
     .eq("po_number", poNumber);
   for (const d of decs ?? []) {
     const verb = d.kind === "accept" ? "Accepted" : d.kind === "escalate" ? "Escalated" : "Pushback drafted";
@@ -418,7 +449,7 @@ async function buildTimeline(poNumber: string): Promise<TimelineEvent[]> {
     });
   }
 
-  const { data: chs } = await sb.from("chasers").select("history").eq("po_number", poNumber);
+  const { data: chs } = await sb.from("chasers").select("history").eq("company_id", cid).eq("po_number", poNumber);
   for (const c of chs ?? []) {
     for (const h of (c.history as { at: string; action: string }[]) ?? []) {
       events.push({ at: h.at, kind: "chaser", label: chaserLabel(h.action) });
@@ -429,6 +460,7 @@ async function buildTimeline(poNumber: string): Promise<TimelineEvent[]> {
   const { data: posRows } = await sb
     .from("pos")
     .select("confirmed_source, status, updated_at, archived_at, confirmed_date")
+    .eq("company_id", cid)
     .eq("po_number", poNumber);
   for (const p of posRows ?? []) {
     if (p.status === "confirmed" && p.confirmed_source === "sap") {

@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { recordDecision, acceptAllForAb } from "@/lib/store";
+import { sessionCompanyId } from "@/lib/auth/guard";
+import { runWithCompany } from "@/lib/tenant";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -19,6 +21,9 @@ interface Body {
 }
 
 export async function POST(req: Request) {
+  const companyId = await sessionCompanyId();
+  if (!companyId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  return runWithCompany(companyId, async () => {
   let body: Body;
   try {
     body = (await req.json()) as Body;
@@ -61,4 +66,5 @@ export async function POST(req: Request) {
       { status: 500 },
     );
   }
+  });
 }

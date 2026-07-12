@@ -61,7 +61,9 @@ export type FindingType =
   | "price_increase"
   | "price_decrease"
   | "qty_mismatch"
+  | "currency_mismatch"
   | "unconfirmed_date"
+  | "unconfirmed_line"
   | "no_po_line"
   | "extra_position";
 

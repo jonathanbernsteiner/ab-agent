@@ -49,15 +49,28 @@ export async function extractDocument(input: ExtractInput): Promise<ExtractOutpu
     });
   }
 
-  const response = await anthropic().messages.create({
-    model: config.anthropic.model(),
-    max_tokens: 4096,
-    thinking: { type: "disabled" },
-    system: EXTRACTION_SYSTEM,
-    tools: [EXTRACT_AB_TOOL],
-    tool_choice: { type: "tool", name: "extract_ab" },
-    messages: [{ role: "user", content: userContent }],
-  });
+  let response: Anthropic.Message;
+  try {
+    response = await anthropic().messages.create({
+      model: config.anthropic.model(),
+      max_tokens: 4096,
+      thinking: { type: "disabled" },
+      system: EXTRACTION_SYSTEM,
+      tools: [EXTRACT_AB_TOOL],
+      tool_choice: { type: "tool", name: "extract_ab" },
+      messages: [{ role: "user", content: userContent }],
+    });
+  } catch (err) {
+    // A 400 on a document upload means the API couldn't read the PDF (corrupt,
+    // truncated, encrypted, or not really a PDF). Turn the raw API error into a
+    // friendly, non-leaky message the clerk can act on.
+    if (err instanceof Anthropic.APIError && err.status === 400 && input.pdfBase64) {
+      throw new Error(
+        "Das Dokument konnte nicht gelesen werden — bitte eine gültige, nicht beschädigte oder passwortgeschützte PDF-Datei hochladen.",
+      );
+    }
+    throw err;
+  }
 
   const toolUse = response.content.find(
     (b): b is Anthropic.ToolUseBlock => b.type === "tool_use",

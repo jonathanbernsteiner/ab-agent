@@ -8,6 +8,7 @@ export const dynamic = "force-dynamic";
 // GET /api/samples?doc=po     -> the sample SAP PO CSV
 // GET /api/samples?doc=<key>  -> a sample AB PDF (metalltech|hartmann|vogel|flyer)
 export async function GET(req: Request) {
+  try {
   const doc = new URL(req.url).searchParams.get("doc");
   const docs = await buildSampleDocs();
 
@@ -45,4 +46,8 @@ export async function GET(req: Request) {
       "Content-Disposition": `attachment; filename="${found.filename}"`,
     },
   });
+  } catch (err) {
+    console.error("[samples:GET]", err);
+    return NextResponse.json({ error: "Error." }, { status: 500 });
+  }
 }

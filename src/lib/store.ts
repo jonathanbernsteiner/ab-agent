@@ -1,8 +1,32 @@
 import "server-only";
 import { getSupabase } from "@/lib/supabase";
+import { getCompanyId } from "@/lib/tenant";
 import { todayIso } from "@/lib/dates";
 import type { MatchResult, PoLine, PositionResult } from "@/lib/types";
 import type { ExportRow } from "@/lib/sap/export";
+
+// PostgREST (Supabase) caps a single response at the project's max-rows (1000 by
+// default). Business tables here are append-only and grow without bound, so an
+// unbounded `.select()` would silently truncate — dropping export rows, missing
+// accepted decisions, etc. Read every unbounded set through this pager, which
+// walks `.range()` windows until a short page signals the end. Pass a factory so
+// each page gets a fresh query builder.
+const PAGE_SIZE = 1000;
+export async function paginate<T>(
+  makeQuery: () => PromiseLike<{ data: unknown; error: unknown }> & {
+    range: (from: number, to: number) => PromiseLike<{ data: unknown; error: unknown }>;
+  },
+): Promise<T[]> {
+  const out: T[] = [];
+  for (let from = 0; ; from += PAGE_SIZE) {
+    const { data, error } = await makeQuery().range(from, from + PAGE_SIZE - 1);
+    if (error) throw error;
+    const batch = (data ?? []) as T[];
+    out.push(...batch);
+    if (batch.length < PAGE_SIZE) break;
+  }
+  return out;
+}
 
 // ── SAP import: update FACTS, never DECISIONS ───────────────────────────────
 
@@ -21,22 +45,32 @@ export async function runImport(
   mapping: unknown,
 ): Promise<ImportSummary> {
   const sb = getSupabase();
+  const cid = getCompanyId();
 
   const { data: run, error: runErr } = await sb
     .from("import_runs")
-    .insert({ filename, row_count: rows.length, mapping })
+    .insert({ filename, row_count: rows.length, mapping, company_id: cid })
     .select("id")
     .single();
   if (runErr) throw runErr;
   const importRunId = run.id as string;
 
   // Existing active lines, to diff for archival and to detect external changes.
-  const { data: existing } = await sb
-    .from("pos")
-    .select("id, po_number, position, status")
-    .neq("status", "archived");
+  // Paginated: if this truncated, absent lines past the cap would never archive.
+  const existing = await paginate<{
+    id: string;
+    po_number: string;
+    position: number;
+    status: string;
+  }>(() =>
+    sb
+      .from("pos")
+      .select("id, po_number, position, status")
+      .eq("company_id", cid)
+      .neq("status", "archived"),
+  );
   const existingKeys = new Set(
-    (existing ?? []).map((r) => `${r.po_number}|${r.position}`),
+    existing.map((r) => `${r.po_number}|${r.position}`),
   );
 
   const seen = new Set<string>();
@@ -81,6 +115,7 @@ export async function runImport(
     }
 
     const payload = {
+      company_id: cid,
       po_number: row.po_number,
       position: row.position,
       article: row.article,
@@ -103,7 +138,7 @@ export async function runImport(
 
     const { error } = await sb
       .from("pos")
-      .upsert(payload, { onConflict: "po_number,position" });
+      .upsert(payload, { onConflict: "company_id,po_number,position" });
     if (error) throw error;
     if (isNew) inserted++;
     else updated++;
@@ -111,7 +146,7 @@ export async function runImport(
 
   // Lines that were active but are absent now → closed in SAP → archive.
   let archived = 0;
-  for (const r of existing ?? []) {
+  for (const r of existing) {
     const key = `${r.po_number}|${r.position}`;
     if (!seen.has(key)) {
       await sb
@@ -139,9 +174,11 @@ export async function getQueuedDate(
   position: number,
 ): Promise<string | null> {
   const sb = getSupabase();
+  const cid = getCompanyId();
   const { data: dec } = await sb
     .from("decisions")
     .select("confirmed_date, created_at")
+    .eq("company_id", cid)
     .eq("po_number", poNumber)
     .eq("position", position)
     .eq("kind", "accept")
@@ -149,12 +186,15 @@ export async function getQueuedDate(
     .limit(1);
   if (dec && dec.length && dec[0].confirmed_date) return dec[0].confirmed_date;
 
-  const { data: matches } = await sb
-    .from("matches")
-    .select("positions, created_at")
-    .eq("po_number", poNumber)
-    .order("created_at", { ascending: false });
-  for (const m of matches ?? []) {
+  const matches = await paginate<{ positions: unknown; created_at: unknown }>(() =>
+    sb
+      .from("matches")
+      .select("positions, created_at")
+      .eq("company_id", cid)
+      .eq("po_number", poNumber)
+      .order("created_at", { ascending: false }),
+  );
+  for (const m of matches) {
     const positions = (m.positions as MatchPositionRow[]) ?? [];
     const p = positions.find(
       (x) => x.position === position && x.bucket === "match" && x.confirmed_date,
@@ -177,6 +217,7 @@ export async function getActivePoLines(poNumber: string): Promise<PoLine[]> {
   const { data } = await sb
     .from("pos")
     .select("*")
+    .eq("company_id", getCompanyId())
     .eq("po_number", poNumber)
     .neq("status", "archived")
     .order("position", { ascending: true });
@@ -198,6 +239,7 @@ export async function findAbByHash(hash: string): Promise<AbRecord | null> {
   const { data } = await sb
     .from("abs")
     .select("id, po_number, supplier, ab_number, doc_kind")
+    .eq("company_id", getCompanyId())
     .eq("content_hash", hash)
     .limit(1);
   return data && data.length ? (data[0] as AbRecord) : null;
@@ -222,10 +264,12 @@ export interface PersistArgs {
 
 export async function persistAb(args: PersistArgs): Promise<string> {
   const sb = getSupabase();
+  const cid = getCompanyId();
 
   const { data: ab, error: abErr } = await sb
     .from("abs")
     .insert({
+      company_id: cid,
       ab_number: args.abNumber,
       supplier: args.supplier,
       po_number: args.poNumber,
@@ -245,6 +289,7 @@ export async function persistAb(args: PersistArgs): Promise<string> {
   const { data: ex, error: exErr } = await sb
     .from("extractions")
     .insert({
+      company_id: cid,
       ab_id: abId,
       model: args.model,
       raw_output: args.rawOutput,
@@ -256,6 +301,7 @@ export async function persistAb(args: PersistArgs): Promise<string> {
 
   if (args.match && args.docKind === "ab") {
     const { error: mErr } = await sb.from("matches").insert({
+      company_id: cid,
       ab_id: abId,
       extraction_id: ex.id,
       po_number: args.match.po_number,
@@ -282,6 +328,7 @@ export async function recordDecision(args: {
 }): Promise<void> {
   const sb = getSupabase();
   const { error } = await sb.from("decisions").insert({
+    company_id: getCompanyId(),
     po_number: args.poNumber,
     position: args.position,
     ab_id: args.abId,
@@ -301,6 +348,7 @@ export async function acceptAllForAb(abId: string): Promise<number> {
   const { data } = await sb
     .from("matches")
     .select("po_number, positions")
+    .eq("company_id", getCompanyId())
     .eq("ab_id", abId)
     .limit(1);
   if (!data || !data.length) return 0;
@@ -327,11 +375,12 @@ export async function acceptAllForAb(abId: string): Promise<number> {
 
 export async function getAcceptedKeys(): Promise<Set<string>> {
   const sb = getSupabase();
-  const { data } = await sb
-    .from("decisions")
-    .select("po_number, position, kind");
+  const cid = getCompanyId();
+  const data = await paginate<{ po_number: string; position: number | null; kind: string }>(
+    () => sb.from("decisions").select("po_number, position, kind").eq("company_id", cid),
+  );
   const set = new Set<string>();
-  for (const d of data ?? []) {
+  for (const d of data) {
     if (d.kind === "accept" || d.kind === "escalate") {
       set.add(`${d.po_number}|${d.position ?? "*"}`);
     }
@@ -348,12 +397,17 @@ export async function upsertChaser(args: {
   action: string;
 }): Promise<void> {
   const sb = getSupabase();
-  const { data: existing } = await sb
-    .from("chasers")
-    .select("*")
-    .eq("po_number", args.poNumber)
-    .is("position", args.position ?? null)
-    .limit(1);
+  const cid = getCompanyId();
+  // PostgREST's `.is()` only accepts null/true/false — a numeric position throws
+  // ("failed to parse filter"), which silently forced every position-level chaser
+  // down the INSERT branch, duplicating rows instead of updating. Match on the
+  // right operator for the value.
+  const base = sb.from("chasers").select("*").eq("company_id", cid).eq("po_number", args.poNumber);
+  const filtered =
+    args.position == null
+      ? base.is("position", null)
+      : base.eq("position", args.position);
+  const { data: existing } = await filtered.limit(1);
 
   const historyEntry = { at: new Date().toISOString(), action: args.action };
 
@@ -376,6 +430,7 @@ export async function upsertChaser(args: {
       .eq("id", cur.id);
   } else {
     await sb.from("chasers").insert({
+      company_id: cid,
       po_number: args.poNumber,
       position: args.position,
       level: args.level ?? 1,
@@ -397,9 +452,11 @@ export interface ChaserState {
 
 export async function getChasers(): Promise<Map<string, ChaserState>> {
   const sb = getSupabase();
-  const { data } = await sb.from("chasers").select("*");
+  const data = await paginate<ChaserState & Record<string, unknown>>(() =>
+    sb.from("chasers").select("*").eq("company_id", getCompanyId()),
+  );
   const map = new Map<string, ChaserState>();
-  for (const c of data ?? []) {
+  for (const c of data) {
     map.set(`${c.po_number}|${c.position ?? "*"}`, c as ChaserState);
   }
   return map;
@@ -409,14 +466,23 @@ export async function getChasers(): Promise<Map<string, ChaserState>> {
 
 export async function getExportRows(): Promise<ExportRow[]> {
   const sb = getSupabase();
+  const cid = getCompanyId();
   const rows = new Map<string, ExportRow>();
 
   // 1) Auto-matched confirmed dates from the latest match per AB.
-  const { data: matches } = await sb
-    .from("matches")
-    .select("po_number, positions, overall_bucket, created_at")
-    .order("created_at", { ascending: true });
-  for (const m of matches ?? []) {
+  const matches = await paginate<{
+    po_number: string;
+    positions: unknown;
+    overall_bucket: string;
+    created_at: unknown;
+  }>(() =>
+    sb
+      .from("matches")
+      .select("po_number, positions, overall_bucket, created_at")
+      .eq("company_id", cid)
+      .order("created_at", { ascending: true }),
+  );
+  for (const m of matches) {
     const positions = (m.positions as ExportablePosition[]) ?? [];
     for (const p of positions) {
       if (p.bucket === "match" && p.confirmed_date && p.position != null) {
@@ -434,12 +500,25 @@ export async function getExportRows(): Promise<ExportRow[]> {
   }
 
   // 2) Human-approved deviations override auto.
-  const { data: decisions } = await sb
-    .from("decisions")
-    .select("po_number, position, confirmed_date, confirmed_qty, confirmed_price, kind, created_at")
-    .eq("kind", "accept")
-    .order("created_at", { ascending: true });
-  for (const d of decisions ?? []) {
+  const decisions = await paginate<{
+    po_number: string;
+    position: number | null;
+    confirmed_date: string | null;
+    confirmed_qty: number | null;
+    confirmed_price: number | null;
+    kind: string;
+    created_at: unknown;
+  }>(() =>
+    sb
+      .from("decisions")
+      .select(
+        "po_number, position, confirmed_date, confirmed_qty, confirmed_price, kind, created_at",
+      )
+      .eq("company_id", cid)
+      .eq("kind", "accept")
+      .order("created_at", { ascending: true }),
+  );
+  for (const d of decisions) {
     if (d.position == null || !d.confirmed_date) continue;
     const key = `${d.po_number}|${d.position}`;
     rows.set(key, {
@@ -472,6 +551,7 @@ export async function recordExportRun(
 ): Promise<void> {
   const sb = getSupabase();
   await sb.from("export_runs").insert({
+    company_id: getCompanyId(),
     filename,
     row_count: rows.length,
     auto_count: rows.filter((r) => r.source === "auto").length,
@@ -492,6 +572,7 @@ export async function getImportHistory(limit = 20): Promise<HistoryRow[]> {
   const { data } = await sb
     .from("import_runs")
     .select("id, filename, row_count, created_at")
+    .eq("company_id", getCompanyId())
     .order("created_at", { ascending: false })
     .limit(limit);
   return (data ?? []).map((r) => ({
@@ -507,6 +588,7 @@ export async function getExportHistory(limit = 20): Promise<HistoryRow[]> {
   const { data } = await sb
     .from("export_runs")
     .select("id, filename, row_count, auto_count, approved_count, created_at")
+    .eq("company_id", getCompanyId())
     .order("created_at", { ascending: false })
     .limit(limit);
   return (data ?? []).map((r) => ({

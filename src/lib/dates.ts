@@ -14,12 +14,17 @@ export function parseDate(input: string | null | undefined, refYear?: number): s
 
   // ISO already
   const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (iso) return s;
+  if (iso) {
+    const [, y, m, d] = iso;
+    return isRealDate(+y, +m, +d) ? s : null;
+  }
 
   // Calendar week
   const kw = s.match(/\bKW\s*(\d{1,2})(?:\s*[/\s]\s*(\d{2,4}))?/i);
   if (kw) {
     const week = parseInt(kw[1], 10);
+    // ISO years have 52 or 53 weeks; anything outside is a typo, not week 99.
+    if (week < 1 || week > 53) return null;
     const year = kw[2] ? normalizeYear(parseInt(kw[2], 10)) : refYear ?? new Date().getUTCFullYear();
     return resolveCalendarWeek(week, year);
   }
@@ -42,10 +47,23 @@ function normalizeYear(y: number): number {
 }
 
 function toIso(year: number, month: number, day: number): string | null {
-  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  if (!isRealDate(year, month, day)) return null;
   const mm = String(month).padStart(2, "0");
   const dd = String(day).padStart(2, "0");
   return `${year}-${mm}-${dd}`;
+}
+
+// True only for a real calendar date: rejects month 13, Feb 31, Apr 31, etc.
+// (a typo'd AB/SAP date must become null, not an impossible ISO string that
+// then flows into the DB and the export CSV).
+function isRealDate(year: number, month: number, day: number): boolean {
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const d = new Date(Date.UTC(year, month - 1, day));
+  return (
+    d.getUTCFullYear() === year &&
+    d.getUTCMonth() === month - 1 &&
+    d.getUTCDate() === day
+  );
 }
 
 // ISO week → the Friday of that week (the spec's rule for "KW 31" → Friday).

@@ -55,17 +55,22 @@ function splitLine(line: string, delimiter: string): string[] {
 }
 
 // German number: decimal comma, dot thousands separator. "1.234,56" -> 1234.56.
+// SAP encodes negatives (credits, returns) with a TRAILING minus — "45,80-" —
+// so the sign is detected separately and reapplied; otherwise `Number("45.80-")`
+// is NaN and the value would be silently dropped.
 export function parseGermanNumber(raw: string, decimalSep = ","): number | null {
   const s = raw.trim();
   if (!s) return null;
+  const negative = /^\s*-/.test(s) || /-\s*$/.test(s);
   let normalized = s;
   if (decimalSep === ",") {
-    normalized = s.replace(/\./g, "").replace(",", ".");
+    normalized = normalized.replace(/\./g, "").replace(",", ".");
   }
-  normalized = normalized.replace(/[^\d.\-]/g, "");
-  if (!normalized) return null;
+  normalized = normalized.replace(/[^\d.]/g, ""); // strip signs, currency, units
+  if (!normalized || normalized === ".") return null;
   const n = Number(normalized);
-  return Number.isFinite(n) ? n : null;
+  if (!Number.isFinite(n)) return null;
+  return negative ? -n : n;
 }
 
 function norm(h: string): string {
@@ -100,32 +105,39 @@ function scoreHeaderRow(headers: string[], mapping: ColumnMapping): number {
   return Object.values(cols).filter((i) => i >= 0).length;
 }
 
+// Parse a CSV export by splitting it into a grid of cells, then running the
+// shared row parser. Excel imports feed the same parser via parseSapGrid().
 export function parseSapCsv(
   text: string,
   mapping: ColumnMapping = DEFAULT_MAPPING,
 ): ParsedImport {
-  const warnings: string[] = [];
-  const lines = text
+  const grid = text
     .split(/\r?\n/)
-    .filter((l, i, arr) => l.length > 0 || i < arr.length - 1);
+    .map((line) => (line.trim() ? splitLine(line, mapping.delimiter) : []));
+  return parseSapGrid(grid, mapping);
+}
 
-  const rawLines = text.split(/\r?\n/);
+// The shared SAP parser: a grid of string cells → PoLine[]. Both CSV and XLSX
+// resolve to this, so header detection, junk skipping, German number/date
+// hardening, and duplicate collapsing behave identically for either format.
+export function parseSapGrid(
+  grid: string[][],
+  mapping: ColumnMapping = DEFAULT_MAPPING,
+): ParsedImport {
+  const warnings: string[] = [];
+  const nonEmpty = (row: string[]) => row.some((c) => c && c.trim());
 
-  // Find the header row: the first line whose fields resolve the most logical
-  // columns (needs at least po_number + position to be usable). Everything
-  // before it is junk (title rows, export metadata, blank lines).
+  // Find the header row: the row that resolves the most logical columns.
   let headerIdx = -1;
   let bestScore = 0;
-  for (let i = 0; i < rawLines.length; i++) {
-    if (!rawLines[i].trim()) continue;
-    const fields = splitLine(rawLines[i], mapping.delimiter);
-    if (fields.length < 2) continue;
+  for (let i = 0; i < grid.length; i++) {
+    const fields = grid[i];
+    if (!fields || fields.length < 2 || !nonEmpty(fields)) continue;
     const score = scoreHeaderRow(fields, mapping);
     if (score > bestScore) {
       bestScore = score;
       headerIdx = i;
     }
-    // A strong match early lets us stop scanning further title rows.
     if (score >= 4) break;
   }
 
@@ -140,9 +152,25 @@ export function parseSapCsv(
     };
   }
 
-  const headers = splitLine(rawLines[headerIdx], mapping.delimiter);
-  const cols = resolveColumns(headers, mapping);
-  const skippedJunk = rawLines.slice(0, headerIdx).filter((l) => l.trim()).length;
+  const cols = resolveColumns(grid[headerIdx], mapping);
+  const skippedJunk = grid.slice(0, headerIdx).filter(nonEmpty).length;
+
+  // Without a PO-number and position column, no line can be keyed. Fail with a
+  // diagnostic that names the missing column instead of a vague "no data rows".
+  if (cols.po_number < 0 || cols.position < 0) {
+    const missing = [
+      cols.po_number < 0 ? "Bestellnummer" : null,
+      cols.position < 0 ? "Position" : null,
+    ].filter(Boolean).join(" und ");
+    return {
+      rows: [],
+      headerLine: headerIdx,
+      skippedJunk,
+      warnings: [
+        `Pflichtspalte ${missing} nicht gefunden. Bitte Spaltenzuordnung in den Einstellungen prüfen.`,
+      ],
+    };
+  }
 
   const cell = (fields: string[], field: LogicalField): string => {
     const idx = cols[field];
@@ -151,10 +179,9 @@ export function parseSapCsv(
   };
 
   const rows: PoLine[] = [];
-  for (let i = headerIdx + 1; i < rawLines.length; i++) {
-    const line = rawLines[i];
-    if (!line.trim()) continue;
-    const fields = splitLine(line, mapping.delimiter);
+  for (let i = headerIdx + 1; i < grid.length; i++) {
+    const fields = grid[i];
+    if (!fields || !nonEmpty(fields)) continue;
     const poNumber = cell(fields, "po_number").trim();
     const positionRaw = cell(fields, "position").trim();
     // Skip footer/summary junk: a PO line has a digit-bearing PO number and a
@@ -180,9 +207,19 @@ export function parseSapCsv(
     });
   }
 
-  if (rows.length === 0) {
+  // Collapse duplicate (po_number, position) lines — the last wins, mirroring the
+  // store's upsert — and tell the user rather than silently double-counting.
+  const byKey = new Map<string, PoLine>();
+  for (const r of rows) byKey.set(`${r.po_number}|${r.position}`, r);
+  const deduped = [...byKey.values()];
+  if (deduped.length < rows.length) {
+    warnings.push(
+      `${rows.length - deduped.length} doppelte Zeile(n) (gleiche Bestellnr + Position) — jeweils die letzte wurde übernommen.`,
+    );
+  }
+
+  if (deduped.length === 0) {
     warnings.push("Kopfzeile erkannt, aber keine Datenzeilen gefunden.");
   }
-  void lines;
-  return { rows, headerLine: headerIdx, skippedJunk, warnings };
+  return { rows: deduped, headerLine: headerIdx, skippedJunk, warnings };
 }

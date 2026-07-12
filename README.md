@@ -16,7 +16,7 @@ mass-import.
 ## Stack
 
 - **Next.js 16** (App Router, route handlers) · **Tailwind v4 + shadcn** (rebranded to the AB Agent design system)
-- **Anthropic `claude-sonnet-4-6`** for extraction — server-side only, forced tool-use (`extract_ab`)
+- **Anthropic `claude-opus-4-8`** for extraction — server-side only, forced tool-use (`extract_ab`)
 - **Supabase** — Postgres (business tables) + Storage (original AB PDFs)
 - **Tests** — Node's built-in runner (`node --test`) via `tsx`, no extra framework
 
@@ -141,7 +141,7 @@ outcome.
 ## Automated tests
 
 ```bash
-npm test          # 25 tests: 19 run offline, 6 gated on ANTHROPIC_API_KEY
+npm test          # 34 tests: 28 run offline, 6 gated on ANTHROPIC_API_KEY
 npm run typecheck
 ```
 
@@ -153,7 +153,7 @@ line of business logic remains the production path. The runner uses the
 `react-server` condition so `server-only` modules import cleanly (wired into the
 `test` script).
 
-**Runs offline (19 tests):**
+**Runs offline (28 tests):**
 
 - **SAP parsing** (`sap-import.test.ts`) — the day-1/day-2 English exports (dot
   decimals) and the ugly real-format German export (junk header rows, decimal
@@ -173,6 +173,11 @@ line of business logic remains the production path. The runner uses the
   sorting, and exclusion of confirmed POs.
 - **Export** (`export.test.ts`) — auto-matched rows, the human-approved override,
   and German CSV formatting.
+- **Edge cases** (`edgecases.test.ts`) — adversarial inputs: SAP trailing-minus
+  negatives (`45,80-` → −45.80), impossible calendar dates (Feb 31, month 13,
+  non-leap Feb 29) → null, out-of-range `KW` weeks, duplicate `(po, position)`
+  rows, a missing required column's diagnostic, currency-mismatch deviations, and
+  the position-resolver not force-binding an unmatched AB line to a stray PO line.
 
 **Gated on `ANTHROPIC_API_KEY` (6 tests, `pipeline.model.test.ts`):** these run
 the **real** Claude extraction (`ingestDocument`) over the actual PDFs/email and
@@ -210,9 +215,44 @@ Point your inbound-email provider (Resend/Postmark) at
 `https://your-app.vercel.app/api/inbound` (append `?secret=…` if you set
 `INBOUND_WEBHOOK_SECRET`).
 
+## Authentication & multi-tenancy
+
+Every user signs in (Supabase Auth, email + password); the middleware
+(`src/middleware.ts`) redirects anonymous traffic to `/login`. Signing up creates
+a **company** and makes you its **owner**; owners invite teammates from
+**Settings → Team**. All business data carries a `company_id` and every query is
+scoped to the caller's company (`src/lib/tenant.ts` holds the per-request tenant;
+`store.ts` / `readmodel.ts` / `views.ts` scope by it), with Postgres RLS as a
+second line of defense. The inbound webhook resolves the tenant by the recipient
+address (`companies.intake_email`). Two endpoints stay outside the session:
+`/api/inbound` (mail webhook, `INBOUND_WEBHOOK_SECRET`) and `/api/seed`
+(`SEED_TOKEN`) — both fail closed if their secret is unset.
+
+**Demo login** (after `npm run seed`): `demo@example.com` / `example-password`
+(override the password with `SEED_DEMO_PASSWORD`).
+
 ## Out of scope (v1 — roadmap)
 
 - Auto-sending emails (drafts are copy / open-in-mail only)
 - Direct SAP API integration (read or write) — CSV in / CSV out for now
-- Authentication / multi-tenant
+- Email-based teammate invites (owners set a temporary password for now)
 - Supplier analytics profiles (the retained history is the raw material for these)
+
+### Known matching limitations (deliberate, v1)
+
+The deterministic matcher (`src/lib/matching.ts`) intentionally does **not** yet
+handle these; they are surfaced here rather than silently mis-handled:
+
+- **Partial ABs.** A PO line that no AB position confirms is neither exported nor
+  flagged — it just doesn't appear. This is correct for multi-AB POs (a later AB
+  confirms it) but means "supplier confirmed 1 of 3 lines" reads as clean until
+  the rest arrive. Flagging unconfirmed lines is a product decision (noise vs.
+  safety) left open.
+- **Article substitution.** A position matched by its number isn't checked for an
+  article-code change, so a swapped article on the same line isn't flagged.
+- **Zero-priced PO lines.** A PO `unit_price` of 0 (price not yet imported) skips
+  the price check, so any confirmed price passes.
+
+Rate limiting (`src/lib/ratelimit.ts`) is in-memory per instance, so it is only
+best-effort on serverless; back it with a shared store (Upstash/KV) for real
+enforcement.

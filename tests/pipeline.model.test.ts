@@ -23,7 +23,6 @@ const DOT_MAPPING = { ...DEFAULT_MAPPING, decimal_sep: "." };
 
 before(() => {
   if (!hasAnthropicKey) {
-    // eslint-disable-next-line no-console
     console.log(
       "\n[pipeline.model] SKIPPED: set ANTHROPIC_API_KEY to run the real extraction tests " +
         "(Hartmann findings, FedernVogel prose PO#, email KW32, dedupe, garbage rejection).\n",

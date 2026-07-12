@@ -1,9 +1,10 @@
 import "server-only";
 import { getSupabase } from "@/lib/supabase";
 import { businessDaysBetween, todayIso } from "@/lib/dates";
-import { getAcceptedKeys, getChasers } from "@/lib/store";
+import { getAcceptedKeys, getChasers, paginate } from "@/lib/store";
+import { getCompanyId } from "@/lib/tenant";
 import { getDeadlines } from "@/lib/settings";
-import { buildChaser } from "@/lib/chaser";
+import { buildChaser, type Signature } from "@/lib/chaser";
 import type { Finding, PositionResult } from "@/lib/types";
 
 // ── Digest: auto-matched ABs (zero-click, appear only here) ─────────────────
@@ -19,15 +20,24 @@ export interface DigestItem {
 
 export async function getDigest(): Promise<DigestItem[]> {
   const sb = getSupabase();
-  const { data } = await sb
-    .from("matches")
-    .select("ab_id, po_number, positions, created_at, abs(ab_number, supplier, received_at)")
-    .eq("overall_bucket", "match")
-    .order("created_at", { ascending: false });
+  const data = await paginate<{
+    ab_id: string;
+    po_number: string | null;
+    positions: unknown;
+    created_at: string;
+    abs: unknown;
+  }>(() =>
+    sb
+      .from("matches")
+      .select("ab_id, po_number, positions, created_at, abs(ab_number, supplier, received_at)")
+      .eq("company_id", getCompanyId())
+      .eq("overall_bucket", "match")
+      .order("created_at", { ascending: false }),
+  );
 
   const seen = new Set<string>();
   const items: DigestItem[] = [];
-  for (const m of data ?? []) {
+  for (const m of data) {
     if (!m.po_number || seen.has(m.po_number)) continue;
     seen.add(m.po_number);
     const positions = (m.positions as PositionResult[]) ?? [];
@@ -61,19 +71,28 @@ export interface DeviationCard {
 
 export async function getDeviationCards(): Promise<DeviationCard[]> {
   const sb = getSupabase();
-  const { data } = await sb
-    .from("matches")
-    .select(
-      "ab_id, po_number, positions, created_at, abs(ab_number, supplier, received_at, storage_path)",
-    )
-    .eq("overall_bucket", "deviation")
-    .order("created_at", { ascending: false });
+  const data = await paginate<{
+    ab_id: string;
+    po_number: string | null;
+    positions: unknown;
+    created_at: string;
+    abs: unknown;
+  }>(() =>
+    sb
+      .from("matches")
+      .select(
+        "ab_id, po_number, positions, created_at, abs(ab_number, supplier, received_at, storage_path)",
+      )
+      .eq("company_id", getCompanyId())
+      .eq("overall_bucket", "deviation")
+      .order("created_at", { ascending: false }),
+  );
 
   const accepted = await getAcceptedKeys();
   const seen = new Set<string>();
   const cards: DeviationCard[] = [];
 
-  for (const m of data ?? []) {
+  for (const m of data) {
     if (!m.po_number || seen.has(m.po_number)) continue;
     seen.add(m.po_number); // latest AB per PO wins
     const positions = (m.positions as PositionResult[]) ?? [];
@@ -131,24 +150,27 @@ interface OpenPoRow {
   requested_date: string | null;
 }
 
-export async function getAwaiting(): Promise<AwaitingResult> {
+export async function getAwaiting(signature?: Signature): Promise<AwaitingResult> {
   const sb = getSupabase();
   const today = todayIso();
 
   // Open PO lines only.
-  const { data: openPosData } = await sb
-    .from("pos")
-    .select("po_number, position, supplier, article, po_date, requested_date")
-    .eq("status", "open")
-    .order("po_date", { ascending: true });
-  const openPos = (openPosData ?? []) as OpenPoRow[];
+  const cid = getCompanyId();
+  const openPos = await paginate<OpenPoRow>(() =>
+    sb
+      .from("pos")
+      .select("po_number, position, supplier, article, po_date, requested_date")
+      .eq("company_id", cid)
+      .eq("status", "open")
+      .order("po_date", { ascending: true }),
+  );
 
   // PO numbers that already have an AB match (matched or deviating) are not "awaiting".
-  const { data: matched } = await sb
-    .from("matches")
-    .select("po_number, overall_bucket");
+  const matched = await paginate<{ po_number: string; overall_bucket: string }>(() =>
+    sb.from("matches").select("po_number, overall_bucket").eq("company_id", cid),
+  );
   const hasAb = new Set(
-    (matched ?? [])
+    matched
       .filter((m) => m.overall_bucket !== "no_po")
       .map((m) => m.po_number as string),
   );
@@ -190,6 +212,7 @@ export async function getAwaiting(): Promise<AwaitingResult> {
         po_date: line.po_date,
       },
       level,
+      signature,
     );
 
     const card: OverdueCard = {
@@ -229,9 +252,11 @@ export async function getOverview(): Promise<Overview> {
   const deviations = await getDeviationCards();
   const awaiting = await getAwaiting();
   const sb = getSupabase();
-  const { data: exportRows } = await sb.from("matches").select("positions");
+  const exportRows = await paginate<{ positions: unknown }>(() =>
+    sb.from("matches").select("positions").eq("company_id", getCompanyId()),
+  );
   let exportReady = 0;
-  for (const m of exportRows ?? []) {
+  for (const m of exportRows) {
     const positions = (m.positions as PositionResult[]) ?? [];
     exportReady += positions.filter((p) => p.bucket === "match" && p.confirmed_date).length;
   }
@@ -243,6 +268,79 @@ export async function getOverview(): Promise<Overview> {
     pending: awaiting.pending.length,
     exportReady,
   };
+}
+
+// ── Recent activity (company-wide "what happened / what you did") ───────────
+
+export interface ActivityItem {
+  at: string;
+  kind: "received" | "decision" | "chaser" | "import" | "export";
+  label: string;
+}
+
+export async function getRecentActivity(limit = 12): Promise<ActivityItem[]> {
+  const sb = getSupabase();
+  const cid = getCompanyId();
+  const items: ActivityItem[] = [];
+
+  const { data: abs } = await sb
+    .from("abs")
+    .select("supplier, po_number, source, doc_kind, received_at")
+    .eq("company_id", cid)
+    .order("received_at", { ascending: false })
+    .limit(limit);
+  for (const a of abs ?? []) {
+    if (a.doc_kind !== "ab") continue;
+    items.push({
+      at: a.received_at as string,
+      kind: "received",
+      label: `Confirmation from ${a.supplier ?? "supplier"} for PO ${a.po_number ?? "?"} (${a.source === "email" ? "email" : "upload"})`,
+    });
+  }
+
+  const { data: decs } = await sb
+    .from("decisions")
+    .select("kind, po_number, position, created_at")
+    .eq("company_id", cid)
+    .order("created_at", { ascending: false })
+    .limit(limit);
+  for (const d of decs ?? []) {
+    const verb = d.kind === "accept" ? "Accepted" : d.kind === "escalate" ? "Escalated" : "Pushback drafted";
+    items.push({
+      at: d.created_at as string,
+      kind: "decision",
+      label: `${verb} — PO ${d.po_number}${d.position != null ? ` item ${d.position}` : ""}`,
+    });
+  }
+
+  const { data: imports } = await sb
+    .from("import_runs")
+    .select("filename, row_count, created_at")
+    .eq("company_id", cid)
+    .order("created_at", { ascending: false })
+    .limit(5);
+  for (const im of imports ?? []) {
+    items.push({
+      at: im.created_at as string,
+      kind: "import",
+      label: `Imported ${im.row_count} PO lines${im.filename ? ` (${im.filename})` : ""}`,
+    });
+  }
+
+  const { data: exports } = await sb
+    .from("export_runs")
+    .select("row_count, created_at")
+    .eq("company_id", cid)
+    .order("created_at", { ascending: false })
+    .limit(5);
+  for (const ex of exports ?? []) {
+    items.push({ at: ex.created_at as string, kind: "export", label: `Exported ${ex.row_count} confirmations to SAP` });
+  }
+
+  return items
+    .filter((i) => i.at)
+    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
+    .slice(0, limit);
 }
 
 // ── AB detail ("what the AI read") ──────────────────────────────────────────
@@ -271,7 +369,14 @@ export interface AbDetail {
 
 export async function getAbDetail(abId: string): Promise<AbDetail | null> {
   const sb = getSupabase();
-  const { data: ab } = await sb.from("abs").select("*").eq("id", abId).limit(1).single();
+  const cid = getCompanyId();
+  const { data: ab } = await sb
+    .from("abs")
+    .select("*")
+    .eq("company_id", cid)
+    .eq("id", abId)
+    .limit(1)
+    .single();
   if (!ab) return null;
 
   const { data: ex } = await sb
