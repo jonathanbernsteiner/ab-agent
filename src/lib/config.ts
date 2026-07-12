@@ -10,10 +10,14 @@ function required(name: string): string {
   return v;
 }
 
+// Extraction model. This is a code-level choice, not per-environment config or a
+// secret — so it lives here, not in .env.local. Change it in one place.
+export const ANTHROPIC_MODEL = "claude-opus-4-8";
+
 export const config = {
   anthropic: {
     apiKey: () => required("ANTHROPIC_API_KEY"),
-    model: () => process.env.ANTHROPIC_MODEL || "claude-opus-4-8",
+    model: () => ANTHROPIC_MODEL,
   },
   supabase: {
     url: () => required("SUPABASE_URL"),
