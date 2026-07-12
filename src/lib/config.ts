@@ -20,7 +20,7 @@ export const config = {
     model: () => ANTHROPIC_MODEL,
   },
   supabase: {
-    url: () => required("SUPABASE_URL"),
+    url: () => required("NEXT_PUBLIC_SUPABASE_URL"),
     serviceRoleKey: () => required("SUPABASE_SERVICE_ROLE_KEY"),
     bucket: () => process.env.SUPABASE_STORAGE_BUCKET || "ab-documents",
   },
@@ -31,7 +31,7 @@ export const config = {
   // True once the minimum secrets are present. Pages use this to show a setup
   // notice instead of throwing before the environment is wired up.
   isConfigured: () =>
-    !!process.env.SUPABASE_URL &&
+    !!process.env.NEXT_PUBLIC_SUPABASE_URL &&
     !!process.env.SUPABASE_SERVICE_ROLE_KEY &&
     !!process.env.ANTHROPIC_API_KEY,
 };

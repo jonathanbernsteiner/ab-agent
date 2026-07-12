@@ -14,7 +14,7 @@ export default function SetupNotice() {
         </p>
         <ul style={{ color: "#0F172A", fontSize: 13, marginTop: 12, lineHeight: 1.9 }}>
           <li><code>ANTHROPIC_API_KEY</code></li>
-          <li><code>SUPABASE_URL</code></li>
+          <li><code>NEXT_PUBLIC_SUPABASE_URL</code></li>
           <li><code>SUPABASE_SERVICE_ROLE_KEY</code></li>
         </ul>
         <p style={{ color: "#64748B", marginTop: 12, fontSize: 14, lineHeight: 1.6 }}>

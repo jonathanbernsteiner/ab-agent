@@ -61,10 +61,12 @@ scripts/                seed.ts (drives /api/seed)
    ```bash
    cp .env.local.example .env.local
    ```
-   Required: `ANTHROPIC_API_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`
-   (service-role key is server-only — it bypasses RLS and is never sent to the
-   browser). Optional: `SUPABASE_STORAGE_BUCKET`, `INBOUND_WEBHOOK_SECRET`,
-   `SEED_TOKEN`, `SEED_BASE_URL`. The extraction model is a code-level constant
+   Required: `ANTHROPIC_API_KEY`, `NEXT_PUBLIC_SUPABASE_URL`,
+   `SUPABASE_SERVICE_ROLE_KEY` (service-role key is server-only — it bypasses
+   RLS and is never sent to the browser). The Vercel↔Supabase integration also
+   provisions `NEXT_PUBLIC_SUPABASE_ANON_KEY` and `DATABASE_URL`. Optional:
+   `SUPABASE_STORAGE_BUCKET`, `INBOUND_WEBHOOK_SECRET`, `SEED_TOKEN`,
+   `SEED_BASE_URL`. The extraction model is a code-level constant
    (`src/lib/config.ts` → `ANTHROPIC_MODEL`), not an env var.
 3. **Database** — apply both migrations in the Supabase SQL editor (or `supabase db push`):
    ```
