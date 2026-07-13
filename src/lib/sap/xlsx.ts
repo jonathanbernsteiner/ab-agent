@@ -1,6 +1,6 @@
 import ExcelJS from "exceljs";
 import { formatDe } from "@/lib/dates";
-import { parseSapGrid, type ParsedImport } from "./import";
+import { emptyProfile, parseSapGrid, type ParsedImport } from "./import";
 import { DEFAULT_MAPPING, type ColumnMapping } from "./mapping";
 import type { ExportRow } from "./export";
 
@@ -16,7 +16,7 @@ export async function parseSapXlsx(
   await wb.xlsx.load(buffer as unknown as Parameters<typeof wb.xlsx.load>[0]);
   const ws = wb.worksheets[0];
   if (!ws) {
-    return { rows: [], headerLine: -1, skippedJunk: 0, warnings: ["Keine Tabelle in der Excel-Datei gefunden."] };
+    return { rows: [], headerLine: -1, skippedJunk: 0, warnings: ["Keine Tabelle in der Excel-Datei gefunden."], profile: emptyProfile(mapping) };
   }
 
   const grid: string[][] = [];

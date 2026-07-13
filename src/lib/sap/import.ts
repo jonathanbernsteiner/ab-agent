@@ -7,20 +7,48 @@ import {
   type LogicalField,
 } from "./mapping";
 
+// What the parser detected about the file — shown to the user in the import
+// preview so they can confirm the file was understood before importing.
+export interface ImportProfile {
+  delimiter: string | null; // null for Excel (no delimiter concept)
+  decimal_sep: string;
+  // logical field -> the exact header text it matched, or null if absent
+  columns: Record<LogicalField, string | null>;
+}
+
 export interface ParsedImport {
   rows: PoLine[];
   headerLine: number; // index of the detected header row
   skippedJunk: number; // junk rows skipped before the header
   warnings: string[];
+  profile: ImportProfile;
+}
+
+export function emptyProfile(mapping: ColumnMapping): ImportProfile {
+  const columns = {} as Record<LogicalField, string | null>;
+  (Object.keys(mapping.mapping) as LogicalField[]).forEach((f) => (columns[f] = null));
+  return { delimiter: null, decimal_sep: mapping.decimal_sep, columns };
+}
+
+// Sniff the real encoding: a UTF-8 BOM wins over any configured encoding
+// (a latin1 decode would turn it into "ï»¿" and break the first header).
+export function sniffEncoding(
+  bytes: Uint8Array,
+  configured?: "utf-8" | "latin1",
+): "utf-8" | "latin1" {
+  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    return "utf-8";
+  }
+  if (configured === "latin1") return "latin1";
+  const utf8 = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+  return utf8.includes("�") ? "latin1" : "utf-8";
 }
 
 // Decode raw bytes. SAP exports are frequently Latin-1; if a UTF-8 decode hits
 // the replacement char we fall back to Latin-1 so umlauts survive.
 export function decodeCsv(bytes: Uint8Array, encoding?: "utf-8" | "latin1"): string {
-  if (encoding === "latin1") return new TextDecoder("latin1").decode(bytes);
-  const utf8 = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
-  if (utf8.includes("�")) return new TextDecoder("latin1").decode(bytes);
-  return utf8;
+  const text = new TextDecoder(sniffEncoding(bytes, encoding)).decode(bytes);
+  return text.replace(/^\uFEFF/, "");
 }
 
 // Split a single CSV line honouring double-quoted fields.
@@ -105,16 +133,56 @@ function scoreHeaderRow(headers: string[], mapping: ColumnMapping): number {
   return Object.values(cols).filter((i) => i >= 0).length;
 }
 
+// Vote on the actual decimal separator using the qty/price cells, so an
+// English export ("3.85") configured for decimal-comma doesn't parse as 385.
+// A lone separator followed by exactly 3-digit groups is a thousands
+// separator ("2.400", "1,234") and casts no vote.
+function detectDecimalSep(values: string[], configured: string): string {
+  let dot = 0;
+  let comma = 0;
+  for (const raw of values) {
+    const s = raw.trim();
+    const lastDot = s.lastIndexOf(".");
+    const lastComma = s.lastIndexOf(",");
+    if (lastDot === -1 && lastComma === -1) continue;
+    if (lastDot !== -1 && lastComma !== -1) {
+      if (lastDot > lastComma) dot++;
+      else comma++;
+    } else if (lastDot !== -1) {
+      if (!/^\d{1,3}(\.\d{3})+$/.test(s)) dot++;
+    } else {
+      if (!/^\d{1,3}(,\d{3})+$/.test(s)) comma++;
+    }
+  }
+  if (dot > comma) return ".";
+  if (comma > dot) return ",";
+  return configured;
+}
+
 // Parse a CSV export by splitting it into a grid of cells, then running the
 // shared row parser. Excel imports feed the same parser via parseSapGrid().
+// If the configured delimiter yields nothing, common alternatives are tried
+// so a comma- or tab-delimited export still imports.
 export function parseSapCsv(
   text: string,
   mapping: ColumnMapping = DEFAULT_MAPPING,
 ): ParsedImport {
-  const grid = text
-    .split(/\r?\n/)
-    .map((line) => (line.trim() ? splitLine(line, mapping.delimiter) : []));
-  return parseSapGrid(grid, mapping);
+  const candidates = [...new Set([mapping.delimiter, ";", ",", "\t"])];
+  let best: ParsedImport | null = null;
+  let bestDelimiter = mapping.delimiter;
+  for (const delimiter of candidates) {
+    const grid = text
+      .split(/\r?\n/)
+      .map((line) => (line.trim() ? splitLine(line, delimiter) : []));
+    const parsed = parseSapGrid(grid, mapping);
+    if (!best || parsed.rows.length > best.rows.length) {
+      best = parsed;
+      bestDelimiter = delimiter;
+    }
+    if (parsed.rows.length > 0 && delimiter === mapping.delimiter) break;
+  }
+  best!.profile.delimiter = bestDelimiter;
+  return best!;
 }
 
 // The shared SAP parser: a grid of string cells → PoLine[]. Both CSV and XLSX
@@ -149,11 +217,17 @@ export function parseSapGrid(
       warnings: [
         "Keine gültige Kopfzeile gefunden. Bitte Spaltenzuordnung in den Einstellungen prüfen.",
       ],
+      profile: emptyProfile(mapping),
     };
   }
 
   const cols = resolveColumns(grid[headerIdx], mapping);
   const skippedJunk = grid.slice(0, headerIdx).filter(nonEmpty).length;
+
+  const profile = emptyProfile(mapping);
+  (Object.keys(cols) as LogicalField[]).forEach((f) => {
+    profile.columns[f] = cols[f] >= 0 ? (grid[headerIdx][cols[f]] ?? "").trim() : null;
+  });
 
   // Without a PO-number and position column, no line can be keyed. Fail with a
   // diagnostic that names the missing column instead of a vague "no data rows".
@@ -169,6 +243,7 @@ export function parseSapGrid(
       warnings: [
         `Pflichtspalte ${missing} nicht gefunden. Bitte Spaltenzuordnung in den Einstellungen prüfen.`,
       ],
+      profile,
     };
   }
 
@@ -177,6 +252,19 @@ export function parseSapGrid(
     if (idx < 0 || idx >= fields.length) return "";
     return fields[idx] ?? "";
   };
+
+  // Decide the effective decimal separator from the numeric cells themselves.
+  const numericSamples: string[] = [];
+  for (let i = headerIdx + 1; i < grid.length; i++) {
+    const fields = grid[i];
+    if (!fields || !nonEmpty(fields)) continue;
+    for (const f of ["ordered_qty", "unit_price"] as const) {
+      const v = cell(fields, f).trim();
+      if (v) numericSamples.push(v);
+    }
+  }
+  const decimalSep = detectDecimalSep(numericSamples, mapping.decimal_sep);
+  profile.decimal_sep = decimalSep;
 
   const rows: PoLine[] = [];
   for (let i = headerIdx + 1; i < grid.length; i++) {
@@ -197,8 +285,8 @@ export function parseSapGrid(
       position,
       article: cell(fields, "article") || null,
       article_desc: cell(fields, "article_desc") || null,
-      ordered_qty: parseGermanNumber(cell(fields, "ordered_qty"), mapping.decimal_sep),
-      unit_price: parseGermanNumber(cell(fields, "unit_price"), mapping.decimal_sep),
+      ordered_qty: parseGermanNumber(cell(fields, "ordered_qty"), decimalSep),
+      unit_price: parseGermanNumber(cell(fields, "unit_price"), decimalSep),
       currency: (cell(fields, "currency") || "EUR").toUpperCase(),
       requested_date: parseDate(cell(fields, "requested_date")),
       po_date: parseDate(cell(fields, "po_date")),
@@ -221,5 +309,5 @@ export function parseSapGrid(
   if (deduped.length === 0) {
     warnings.push("Kopfzeile erkannt, aber keine Datenzeilen gefunden.");
   }
-  return { rows: deduped, headerLine: headerIdx, skippedJunk, warnings };
+  return { rows: deduped, headerLine: headerIdx, skippedJunk, warnings, profile };
 }

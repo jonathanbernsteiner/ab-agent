@@ -5,14 +5,18 @@ import { DEFAULT_MAPPING } from "@/lib/sap/mapping";
 import { readFixtureBytes } from "./helpers/harness";
 import { decodeCsv } from "@/lib/sap/import";
 
-// The day1/day2 exports use English headers and DOT decimals.
-const DOT_MAPPING = { ...DEFAULT_MAPPING, decimal_sep: "." };
-
+// The day1/day2 exports use English headers, a UTF-8 BOM, and DOT decimals —
+// the exact opposite of the app's default German mapping (latin1 + comma).
+// They must parse anyway via BOM/encoding + decimal-separator auto-detection,
+// exactly as the app does with the default mapping.
 test("day-1 export: parses all 34 PO lines with correct facts", () => {
-  const text = decodeCsv(readFixtureBytes("po-exports/open_POs_export.csv"));
-  const { rows, headerLine, warnings } = parseSapCsv(text, DOT_MAPPING);
+  const text = decodeCsv(readFixtureBytes("po-exports/open_POs_export.csv"), DEFAULT_MAPPING.encoding);
+  const { rows, headerLine, warnings, profile } = parseSapCsv(text, DEFAULT_MAPPING);
 
   assert.equal(headerLine, 0, "header is the first row");
+  assert.equal(profile.decimal_sep, ".", "dot decimals auto-detected");
+  assert.equal(profile.delimiter, ";");
+  assert.equal(profile.columns.po_number, "PO_Number", "BOM stripped from first header");
   assert.deepEqual(warnings, []);
   assert.equal(rows.length, 34, "34 PO lines");
 
@@ -41,8 +45,8 @@ test("day-1 export: parses all 34 PO lines with correct facts", () => {
 });
 
 test("day-2 export: parses and includes the newly-added PO 4500112970", () => {
-  const text = decodeCsv(readFixtureBytes("po-exports/open_POs_export_day2.csv"));
-  const { rows } = parseSapCsv(text, DOT_MAPPING);
+  const text = decodeCsv(readFixtureBytes("po-exports/open_POs_export_day2.csv"), DEFAULT_MAPPING.encoding);
+  const { rows } = parseSapCsv(text, DEFAULT_MAPPING);
   assert.equal(rows.length, 6);
 
   // 4500112873 is now confirmed in SAP.
@@ -52,6 +56,18 @@ test("day-2 export: parses and includes the newly-added PO 4500112970", () => {
   const fresh = rows.find((r) => r.po_number === "4500112970");
   assert.ok(fresh, "new PO present");
   assert.equal(fresh!.po_date, "2026-07-07");
+});
+
+test("comma-delimited export: delimiter fallback finds the rows", () => {
+  const text = [
+    "PO_Number,Item,Material_No,Qty_Ordered,Price_EUR,Supplier",
+    "4500000001,10,X-1,100,2.50,Acme GmbH",
+    "4500000001,20,X-2,200,1.25,Acme GmbH",
+  ].join("\n");
+  const { rows, profile } = parseSapCsv(text, DEFAULT_MAPPING); // configured ";"
+  assert.equal(rows.length, 2);
+  assert.equal(profile.delimiter, ",");
+  assert.equal(rows[0].unit_price, 2.5, "dot decimal detected despite comma delimiter");
 });
 
 test("real SAP export: skips junk header rows, handles German numbers + Latin-1", () => {
