@@ -696,16 +696,19 @@ export async function upsertChaser(args: {
 }
 
 // A chaser was sent (via the connected mailbox or marked sent by hand): log it,
-// hide the PO for the follow-up window, and escalate — when it resurfaces
-// unanswered it's a level-2 (firm) reminder. An AB arriving meanwhile resolves
-// the chaser via closeChasersForPo, so the follow-up never fires spuriously.
-export async function markChaserSent(poNumber: string, sentLevel: 1 | 2): Promise<void> {
+// hide the PO for the follow-up window, and escalate one step — a sent level-1
+// resurfaces as the firm level-2 reminder, a sent level-2 resurfaces as a
+// level-3 internal escalation (handled by a colleague, not the supplier), and a
+// sent/marked escalation stays at 3 and just re-snoozes so it doesn't reappear
+// the next day. An AB arriving meanwhile resolves the chaser via
+// closeChasersForPo, so the follow-up never fires spuriously.
+export async function markChaserSent(poNumber: string, sentLevel: 1 | 2 | 3): Promise<void> {
   const { level2_days } = await getDeadlines();
   const followUpDays = Math.max(1, level2_days);
   await upsertChaser({
     poNumber,
     position: null,
-    level: 2,
+    level: Math.min(3, sentLevel + 1),
     status: "snoozed",
     snoozeUntil: addBusinessDays(todayIso(), followUpDays),
     action: `sent_level_${sentLevel}`,

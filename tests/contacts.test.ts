@@ -107,19 +107,22 @@ test("chaser sent → hidden for the follow-up window → resurfaces escalated",
   const { rows } = parseSapCsv(decodeCsv(readFixtureBytes("po-exports/open_POs_export.csv")), DOT_MAPPING);
   await runImport(rows, "open_POs_export.csv", DOT_MAPPING);
 
-  // Mon 2026-07-13: the long-lead PO is overdue.
+  // Mon 2026-07-13: the Mon-06.07 PO is 5 business days silent — overdue, but
+  // still below the time-based level-2 threshold (starts past day 6). The
+  // 100-day PO would already sit at level 3 by time, so it can't exercise the
+  // sent-level bookkeeping.
   await withToday("2026-07-13", async () => {
     const { overdue } = await getAwaiting();
-    assert.ok(overdue.some((c) => c.poNumber === "4500112650"), "PO overdue before sending");
+    assert.ok(overdue.some((c) => c.poNumber === "4500112873"), "PO overdue before sending");
 
     // The reminder goes out (level 1).
-    await markChaserSent("4500112650", 1);
+    await markChaserSent("4500112873", 1);
 
     // Immediately hidden for the follow-up window.
     const after = await getAwaiting();
-    assert.ok(!after.overdue.some((c) => c.poNumber === "4500112650"), "hidden after send");
+    assert.ok(!after.overdue.some((c) => c.poNumber === "4500112873"), "hidden after send");
 
-    const chaser = db.all("chasers").find((c) => c.po_number === "4500112650")!;
+    const chaser = db.all("chasers").find((c) => c.po_number === "4500112873")!;
     assert.equal(chaser.status, "snoozed");
     assert.equal(chaser.level, 2, "escalates so the resurfaced reminder is firm");
     const history = chaser.history as { action: string }[];
@@ -130,9 +133,24 @@ test("chaser sent → hidden for the follow-up window → resurfaces escalated",
   // the PO is back, now at level 2.
   await withToday("2026-07-17", async () => {
     const { overdue } = await getAwaiting();
-    const card = overdue.find((c) => c.poNumber === "4500112650");
+    const card = overdue.find((c) => c.poNumber === "4500112873");
     assert.ok(card, "resurfaces after the follow-up window");
     assert.equal(card!.level, 2, "resurfaced reminder is level 2 (with deadline)");
     assert.match(card!.chaser.subject, /2\. Erinnerung/, "level-2 draft has the firm subject");
+
+    // The firm reminder goes out too — bumps the stored level to 3.
+    await markChaserSent("4500112873", 2);
+    const chaser = db.all("chasers").find((c) => c.po_number === "4500112873")!;
+    assert.equal(chaser.level, 3, "second sent reminder escalates to level 3");
+  });
+
+  // Thu 2026-07-23: still silent after the second follow-up window — the third
+  // round is an internal escalation (owner/manager), not another supplier mail.
+  await withToday("2026-07-23", async () => {
+    const { overdue } = await getAwaiting();
+    const card = overdue.find((c) => c.poNumber === "4500112873");
+    assert.ok(card, "resurfaces again after the second follow-up window");
+    assert.equal(card!.level, 3, "third round is the escalation level");
+    assert.match(card!.chaser.subject, /Eskalation/, "level-3 draft is the internal escalation mail");
   });
 });

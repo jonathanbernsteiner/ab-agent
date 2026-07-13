@@ -27,14 +27,16 @@ function daysSince(iso: string | null): number {
 // ── Matching: PO-grain cards, two lenses (Inbox / All POs) ───────────────────
 //
 // One card per PO. The Inbox is the subset that needs a human, grouped by the
-// ACTION to take (decide / chase / check); All POs is every card, filterable by
-// status. An AB whose PO isn't in SAP yet is a normal card too (status
-// `waiting_import`) — it only enters the Inbox (queue `check`) once it has been
-// stuck longer than the overdue window, because until then the next import
-// resolves it with no human step.
+// ACTION to take (decide / chase / escalate / check); All POs is every card,
+// filterable by status. An AB whose PO isn't in SAP yet is a normal card too
+// (status `waiting_import`) — it only enters the Inbox (queue `check`) once it
+// has been stuck longer than the overdue window, because until then the next
+// import resolves it with no human step. `escalate` is the chase endgame: two
+// reminders went unanswered, so the next step is internal (PO owner / manager),
+// not a third supplier mail.
 
 export type MatchTab = "inbox" | "orders";
-export type MatchQueue = "decide" | "chase" | "check";
+export type MatchQueue = "decide" | "chase" | "escalate" | "check";
 export type CardStatus = EffectiveStatus | "waiting_import";
 
 export interface PoCard {
@@ -103,11 +105,16 @@ export async function getMatching(): Promise<MatchingData> {
     getDeadlines(),
   ]);
 
-  // PO numbers currently overdue (awaiting + past grace, not snoozed), and their
-  // wait in business days — the read-time overlay that turns `awaiting` into
-  // `overdue` without storing it.
+  // PO numbers currently overdue (awaiting + past grace, not snoozed), their
+  // wait in business days and reminder level — the read-time overlay that turns
+  // `awaiting` into `overdue` without storing it. Level 3 routes the card to
+  // the `escalate` queue instead of `chase`.
   const overdueWait = new Map<string, number>();
-  for (const o of awaiting.overdue) overdueWait.set(o.poNumber, o.businessDaysWaiting);
+  const overdueLevel = new Map<string, 1 | 2 | 3>();
+  for (const o of awaiting.overdue) {
+    overdueWait.set(o.poNumber, o.businessDaysWaiting);
+    overdueLevel.set(o.poNumber, o.level);
+  }
 
   // Fold the line spine into per-PO buckets, deriving each line's effective
   // status (`overdue`, `exported`) at read time exactly as before.
@@ -145,17 +152,23 @@ export async function getMatching(): Promise<MatchingData> {
     const deviatingCount = lines.filter((l) => l.status === "to_review").length;
 
     // The action this PO needs, if any. A deviation to decide beats everything
-    // (it blocks the export); silence means chasing; SAP drift means checking.
+    // (it blocks the export); silence means chasing — or escalating internally
+    // once two reminders went unanswered; SAP drift means checking.
     const queue: MatchQueue | null =
       deviatingCount > 0
         ? "decide"
         : worst.status === "overdue"
-          ? "chase"
+          ? (overdueLevel.get(poNumber) ?? 1) >= 3
+            ? "escalate"
+            : "chase"
           : lines.some((l) => l.status === "externally_changed")
             ? "check"
             : null;
 
-    const summary = worst.findingsSummary ?? statusLabel(worst.status);
+    const summary =
+      queue === "escalate"
+        ? "2 reminders unanswered — escalate internally"
+        : worst.findingsSummary ?? statusLabel(worst.status);
     const keyFindings =
       deviatingCount > 0 && lines.length > 1
         ? `${deviatingCount} of ${lines.length} lines — ${summary}`
@@ -275,7 +288,7 @@ export interface DrawerData {
   source: string | null;
   lineItems: DrawerLineItem[];
   overdue: {
-    level: 1 | 2;
+    level: 1 | 2 | 3; // 3 = internal escalation (draft goes to owner/manager)
     businessDaysWaiting: number;
     snoozed: boolean;
     snoozeUntil: string | null;
@@ -527,8 +540,11 @@ async function buildTimeline(poNumber: string): Promise<TimelineEvent[]> {
 function chaserLabel(action: string): string {
   if (action === "sent_level_1") return "Reminder sent (level 1)";
   if (action === "sent_level_2") return "Reminder sent (level 2, with deadline)";
+  if (action === "sent_level_3") return "Escalated internally (to owner/manager)";
+  if (action.startsWith("bulk_snooze")) return "Snoozed (bulk)";
   if (action.startsWith("snooze")) return `Snoozed`;
-  if (action === "marked_resolved") return "Marked resolved";
+  if (action === "marked_resolved" || action === "bulk_marked_resolved") return "Marked resolved";
+  if (action === "bulk_marked_escalated") return "Escalated internally (bulk)";
   if (action === "escalated_level2") return "Escalated to level 2";
   if (action === "auto_resolved_ab_received") return "Auto-resolved (confirmation received)";
   return action;

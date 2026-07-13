@@ -26,7 +26,7 @@ interface Body {
   kind?: "chaser" | "pushback";
   poNumber?: string | null;
   supplier?: string | null;
-  level?: 1 | 2; // for chasers: which reminder level this draft was
+  level?: 1 | 2 | 3; // for chasers: which reminder level this draft was (3 = internal escalation)
 }
 
 export async function POST(req: Request) {
@@ -66,11 +66,14 @@ export async function POST(req: Request) {
         inReplyTo: reply?.rfcMessageId ?? null,
       });
 
-      if (body.supplier) {
+      // A level-3 escalation is addressed to a colleague (owner/manager) —
+      // never learn that address as the supplier's contact.
+      const internal = body.kind === "chaser" && body.level === 3;
+      if (body.supplier && !internal) {
         await learnContact({ supplier: body.supplier, email: to, source: "outbound" });
       }
       if (body.kind === "chaser" && body.poNumber) {
-        await markChaserSent(body.poNumber, body.level === 2 ? 2 : 1);
+        await markChaserSent(body.poNumber, body.level === 3 ? 3 : body.level === 2 ? 2 : 1);
       } else if (body.kind === "pushback" && body.poNumber) {
         await recordDecision({
           poNumber: body.poNumber,

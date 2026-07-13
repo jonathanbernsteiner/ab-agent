@@ -10,14 +10,16 @@ export const dynamic = "force-dynamic";
 
 // Overdue chaser actions: snooze N days, mark resolved, bump to level 2, or
 // mark sent (copy/mail-client path) — which snoozes for the follow-up window
-// and escalates, so an unanswered PO resurfaces as a level-2 reminder.
+// and escalates one step: an unanswered level-1 resurfaces as the firm level-2
+// reminder, an unanswered level-2 as a level-3 internal escalation, and a sent
+// escalation just re-snoozes (stays level 3) so it doesn't reappear next day.
 interface Body {
   poNumber?: string;
   position?: number | null;
   action?: "snooze" | "resolve" | "escalate" | "sent";
   days?: number;
   until?: string; // custom snooze date (ISO yyyy-mm-dd)
-  level?: 1 | 2; // for "sent": which reminder level went out
+  level?: 1 | 2 | 3; // for "sent": which reminder/escalation level went out
   to?: string; // for "sent": remember the address as a supplier contact
   supplier?: string | null;
 }
@@ -57,8 +59,11 @@ export async function POST(req: Request) {
         action: "marked_resolved",
       });
     } else if (body.action === "sent") {
-      await markChaserSent(body.poNumber, body.level === 2 ? 2 : 1);
-      if (body.to && body.supplier) {
+      const level = body.level === 3 ? 3 : body.level === 2 ? 2 : 1;
+      await markChaserSent(body.poNumber, level);
+      // Level 3 goes to a colleague, not the supplier — don't learn that
+      // address as a supplier contact.
+      if (body.to && body.supplier && level < 3) {
         await learnContact({ supplier: body.supplier, email: body.to, source: "outbound" });
       }
     } else if (body.action === "escalate") {

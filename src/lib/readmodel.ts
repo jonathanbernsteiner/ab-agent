@@ -4,7 +4,7 @@ import { businessDaysBetween, todayIso } from "@/lib/dates";
 import { getAcceptedKeys, getChasers, paginate } from "@/lib/store";
 import { getCompanyId } from "@/lib/tenant";
 import { getDeadlines } from "@/lib/settings";
-import { buildChaser, type Signature } from "@/lib/chaser";
+import { buildChaser, buildEscalation, type Signature } from "@/lib/chaser";
 import type { Finding, PositionResult } from "@/lib/types";
 
 // ── Digest: auto-matched ABs (zero-click, appear only here) ─────────────────
@@ -130,7 +130,9 @@ export interface OverdueCard {
   poDate: string | null;
   requestedDate: string | null;
   businessDaysWaiting: number;
-  level: 1 | 2;
+  // 1 = friendly reminder, 2 = firm with deadline, 3 = internal escalation
+  // (the draft goes to the PO owner / manager, not the supplier).
+  level: 1 | 2 | 3;
   snoozed: boolean;
   snoozeUntil: string | null;
   chaser: { subject: string; body: string };
@@ -204,21 +206,25 @@ export async function getAwaiting(signature?: Signature): Promise<AwaitingResult
 
     const waiting = line.po_date ? businessDaysBetween(line.po_date, today) : 0;
 
-    // Time-based escalation, but a human/persisted level can be higher.
-    const timeLevel: 1 | 2 = waiting > overdue_days + level2_days ? 2 : 1;
-    const level: 1 | 2 = Math.max(timeLevel, chaser?.level ?? 1) as 1 | 2;
+    // Time-based escalation, but a human/persisted level can be higher (a sent
+    // level-2 reminder bumps the stored level to 3). Level 3 = escalation:
+    // reminder 1 unanswered, reminder 2 unanswered — the third round goes
+    // internal, whatever the exact day count.
+    const timeLevel: 1 | 2 | 3 =
+      waiting > overdue_days + 2 * level2_days ? 3 : waiting > overdue_days + level2_days ? 2 : 1;
+    const level = Math.min(3, Math.max(timeLevel, chaser?.level ?? 1)) as 1 | 2 | 3;
 
-    const draft = buildChaser(
-      {
-        po_number: line.po_number,
-        supplier: line.supplier,
-        article: line.article,
-        requested_date: line.requested_date,
-        po_date: line.po_date,
-      },
-      level,
-      signature,
-    );
+    const poFields = {
+      po_number: line.po_number,
+      supplier: line.supplier,
+      article: line.article,
+      requested_date: line.requested_date,
+      po_date: line.po_date,
+    };
+    const draft =
+      level === 3
+        ? buildEscalation(poFields, waiting, signature)
+        : buildChaser(poFields, level, signature);
 
     const card: OverdueCard = {
       poNumber: line.po_number,

@@ -44,12 +44,14 @@ test("getAwaiting splits open, AB-less POs into overdue vs pending", async () =>
   const overduePos = new Set(overdue.map((c) => c.poNumber));
   const pendingPos = new Set(pending.map((c) => c.poNumber));
 
-  // The 100-day long-lead casting is unambiguously overdue and escalated.
+  // The 100-day long-lead casting is unambiguously overdue and fully escalated:
+  // past overdue + 2× the follow-up window, the third round goes internal.
   assert.ok(overduePos.has("4500112650"), "100-day-old casting is overdue");
   const worst = overdue.find((c) => c.poNumber === "4500112650")!;
-  assert.equal(worst.level, 2, "long silence escalates to level 2");
+  assert.equal(worst.level, 3, "long silence escalates to level 3 (internal escalation)");
   assert.ok(worst.businessDaysWaiting > 6);
   assert.match(worst.chaser.subject, /4500112650/, "chaser draft references the PO");
+  assert.match(worst.chaser.subject, /Eskalation/, "level-3 draft is the internal escalation mail");
 
   // A PO placed a day ago is still inside the silent window.
   assert.ok(pendingPos.has("4500113001"), "1-day-old PO is pending, not overdue");

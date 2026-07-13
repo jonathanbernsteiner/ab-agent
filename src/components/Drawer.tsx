@@ -403,8 +403,12 @@ function OverdueBlock({
   refresh: () => Promise<void>;
 }) {
   const [snoozeOpen, setSnoozeOpen] = useState(false);
+  // Level 3 = internal escalation: the mail goes to a colleague (PO owner /
+  // manager), not the supplier — so no prefilled supplier address, and the
+  // recipient is never learned as a supplier contact (supplier: null).
+  const escalation = data.overdue!.level === 3;
   const draft = {
-    to: data.supplierEmail ?? "",
+    to: escalation ? "" : data.supplierEmail ?? "",
     subject: data.overdue!.chaser.subject,
     body: data.overdue!.chaser.body,
   };
@@ -412,12 +416,27 @@ function OverdueBlock({
   return (
     <div style={{ marginBottom: 22 }}>
       <SectionTitle>
-        Chaser draft {data.overdue!.level === 2 && <span style={{ color: "var(--overdue)" }}>· level 2 (with deadline)</span>}
+        {escalation ? (
+          <>Escalation draft <span style={{ color: "var(--overdue)" }}>· internal (level 3)</span></>
+        ) : (
+          <>Chaser draft {data.overdue!.level === 2 && <span style={{ color: "var(--overdue)" }}>· level 2 (with deadline)</span>}</>
+        )}
       </SectionTitle>
       <p style={{ fontSize: 12.5, color: "#64748B", margin: "6px 0 0" }}>
-        No confirmation for {data.overdue!.businessDaysWaiting} business days. Send the reminder (or mark it sent if
-        you mailed it yourself) — if the supplier stays silent it resurfaces escalated after{" "}
-        {data.overdue!.followUpDays} business day{data.overdue!.followUpDays === 1 ? "" : "s"}. Or snooze / resolve.
+        {escalation ? (
+          <>
+            Two reminders went unanswered — no confirmation for {data.overdue!.businessDaysWaiting} business days.
+            Forward this to the PO owner or your manager (it goes to a colleague, not the supplier). Sending or
+            marking it sent hides the PO for {data.overdue!.followUpDays} business day
+            {data.overdue!.followUpDays === 1 ? "" : "s"}. Or snooze / resolve.
+          </>
+        ) : (
+          <>
+            No confirmation for {data.overdue!.businessDaysWaiting} business days. Send the reminder (or mark it sent if
+            you mailed it yourself) — if the supplier stays silent it resurfaces escalated after{" "}
+            {data.overdue!.followUpDays} business day{data.overdue!.followUpDays === 1 ? "" : "s"}. Or snooze / resolve.
+          </>
+        )}
       </p>
       <EmailComposer
         draft={draft}
@@ -425,12 +444,12 @@ function OverdueBlock({
         copy={copy}
         copied={copied}
         canSend={data.canSendEmail}
-        sendMeta={{ kind: "chaser", poNumber: data.poNumber, supplier: data.supplier, level: data.overdue!.level }}
+        sendMeta={{ kind: "chaser", poNumber: data.poNumber, supplier: escalation ? null : data.supplier, level: data.overdue!.level }}
         onSent={() => refresh()}
         onMarkSent={(to) =>
           post(
             "/api/chasers",
-            { poNumber: data.poNumber, action: "sent", level: data.overdue!.level, to, supplier: data.supplier },
+            { poNumber: data.poNumber, action: "sent", level: data.overdue!.level, to, supplier: escalation ? null : data.supplier },
             "sent",
           )
         }

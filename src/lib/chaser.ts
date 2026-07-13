@@ -64,6 +64,100 @@ ${signOff(sig)}`,
   };
 }
 
+// ── Merged chaser — one email covering several POs of the same supplier ─────
+
+export interface ChaserPo {
+  po_number: string;
+  article: string | null;
+  requested_date: string | null;
+  po_date: string | null;
+}
+
+// Bulk "one email per supplier": lists every open PO as a bullet. Falls back
+// to the singular wording via buildChaser when only one PO is in the group.
+// Level 2 when any of the POs has escalated — one firm mail beats mixing tones.
+export function buildMergedChaser(
+  supplier: string | null,
+  pos: ChaserPo[],
+  level: 1 | 2,
+  sig?: Signature,
+  to = "",
+): EmailDraft {
+  if (pos.length === 1) {
+    return buildChaser({ ...pos[0], supplier }, level, sig, to);
+  }
+
+  const anrede = supplier ? `Sehr geehrte Damen und Herren bei ${supplier},` : "Sehr geehrte Damen und Herren,";
+  const liste = pos
+    .map((p) => {
+      const datum = p.po_date ? ` vom ${formatDe(p.po_date)}` : "";
+      const artikel = p.article ? ` (Artikel ${p.article})` : "";
+      const termin = p.requested_date ? ` – gewünschter Liefertermin ${formatDe(p.requested_date)}` : "";
+      return `- Bestellung ${p.po_number}${datum}${artikel}${termin}`;
+    })
+    .join("\n");
+
+  if (level === 1) {
+    return {
+      to,
+      subject: `Auftragsbestätigungen ausstehend – ${pos.length} Bestellungen`,
+      body: `${anrede}
+
+zu den folgenden Bestellungen liegt uns bisher keine Auftragsbestätigung vor:
+
+${liste}
+
+Bitte senden Sie uns die Auftragsbestätigungen mit den bestätigten Lieferterminen zu.
+
+Vielen Dank und freundliche Grüße
+${signOff(sig)}`,
+    };
+  }
+
+  const frist = addBusinessDays(todayIso(), 3);
+  return {
+    to,
+    subject: `2. Erinnerung / Frist – Auftragsbestätigungen zu ${pos.length} Bestellungen`,
+    body: `${anrede}
+
+trotz unserer Erinnerung haben wir zu den folgenden Bestellungen weiterhin keine Auftragsbestätigung erhalten:
+
+${liste}
+
+Wir benötigen die Auftragsbestätigungen mit verbindlichen Lieferterminen bis spätestens ${formatDe(frist)}. Sollte bis dahin keine Rückmeldung erfolgen, behalten wir uns weitere Schritte vor.
+
+Freundliche Grüße
+${signOff(sig)}`,
+  };
+}
+
+// ── Internal escalation (level 3) — after two unanswered reminders the mail
+// goes to a colleague (PO owner / manager), not the supplier a third time ────
+
+export function buildEscalation(
+  po: Pick<PoLine, "po_number" | "supplier" | "article" | "requested_date" | "po_date">,
+  businessDaysWaiting: number,
+  sig?: Signature,
+  to = "",
+): EmailDraft {
+  const lieferant = po.supplier ?? "Lieferant";
+  const bestellung = `Bestellung ${po.po_number}${po.po_date ? ` vom ${formatDe(po.po_date)}` : ""}`;
+  const artikel = po.article ? ` (Artikel ${po.article})` : "";
+
+  return {
+    to,
+    subject: `Eskalation: keine Auftragsbestätigung – ${bestellung} (${lieferant})`,
+    body: `Hallo,
+
+zu ${bestellung}${artikel} von ${lieferant} liegt trotz zweifacher Erinnerung (zuletzt mit Fristsetzung) seit ${businessDaysWaiting} Arbeitstagen keine Auftragsbestätigung vor.${po.requested_date ? `\n\nGewünschter Liefertermin: ${formatDe(po.requested_date)}.` : ""}
+
+Bitte übernimm die weitere Klärung mit dem Lieferanten bzw. entscheide über das weitere Vorgehen.
+
+Vielen Dank und freundliche Grüße
+${signOff(sig)}`,
+  };
+}
+
 // ── Pushback on a deviation — references the concrete deltas ─────────────────
 
 export function buildPushback(

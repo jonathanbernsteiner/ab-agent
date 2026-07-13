@@ -11,6 +11,7 @@ import {
   confirmedPositions,
 } from "@/lib/store";
 import { getMatching } from "@/lib/views";
+import { isoDateOf } from "@/lib/dates";
 import { installFakeDb } from "./helpers/harness";
 import type { PoLine } from "@/lib/types";
 
@@ -195,4 +196,30 @@ test("a new AB for an already-confirmed line supersedes it back to 'decide'", as
   assert.equal(c.status, "to_review");
   assert.equal(c.queue, "decide");
   assert.match(c.keyFindings ?? "", /Superseded/);
+});
+
+test("silent POs queue under 'chase', and under 'escalate' once level 3 is reached", async () => {
+  // Ancient PO (far past overdue + 2× follow-up window) → level 3 by time alone,
+  // stable no matter when the suite runs. The chase PO is placed 6 calendar days
+  // ago: any 7-date span crosses a weekend, so it waits 4–5 business days —
+  // always past the overdue grace (3) but never at the level-2/3 thresholds.
+  const chasePoDate = isoDateOf(Date.now() - 6 * 86400000);
+  await runImport(
+    [
+      line({ po_number: "4500000007", position: 10, po_date: "2026-01-05", requested_date: "2026-03-01" }),
+      line({ po_number: "4500000008", position: 10, po_date: chasePoDate, requested_date: "2026-08-01" }),
+    ],
+    "d1.csv",
+    {},
+  );
+
+  const m = await getMatching();
+  const escalated = cardFor(m, "4500000007");
+  assert.equal(escalated.status, "overdue");
+  assert.equal(escalated.queue, "escalate", "two-reminders-past silence escalates internally");
+  assert.match(escalated.keyFindings ?? "", /escalate/i);
+
+  const chased = cardFor(m, "4500000008");
+  assert.equal(chased.status, "overdue");
+  assert.equal(chased.queue, "chase", "recently-overdue PO is a normal chase");
 });
