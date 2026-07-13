@@ -32,16 +32,8 @@ export default function ContactsClient({ contacts }: { contacts: ContactRow[] })
   const [, deleteAction] = useActionState<ActionResult, FormData>(deleteContactAction, {});
   const [, defaultAction] = useActionState<ActionResult, FormData>(setDefaultContactAction, {});
 
-  // Group by supplier for display (the list arrives sorted by supplier).
-  const groups: { supplier: string; rows: ContactRow[] }[] = [];
-  for (const c of contacts) {
-    const last = groups[groups.length - 1];
-    if (last && last.supplier === c.supplier) last.rows.push(c);
-    else groups.push({ supplier: c.supplier, rows: [c] });
-  }
-
   return (
-    <div style={{ padding: 32, maxWidth: 720 }}>
+    <div style={{ padding: 32, maxWidth: 1080 }}>
       <h2 style={h2}>Supplier contacts</h2>
       <p style={sub}>
         Who to email at each supplier. AB Agent learns these by itself — the sender of every incoming
@@ -49,77 +41,91 @@ export default function ContactsClient({ contacts }: { contacts: ContactRow[] })
         (starred) address prefills the To: field of reminders.
       </p>
 
-      {groups.length === 0 ? (
-        <Panel style={{ padding: 20, maxWidth: 620, fontSize: 13.5, color: "#64748B" }}>
-          No contacts yet. They appear automatically once confirmations arrive by email — or add one below.
-        </Panel>
-      ) : (
-        <Panel style={{ padding: 0, maxWidth: 620, overflow: "hidden" }}>
-          {groups.map((g) => (
-            <div key={g.supplier} style={{ borderTop: "1px solid #EEF1F6" }}>
-              <div style={{ padding: "10px 16px 2px", fontSize: 13, fontWeight: 700, color: "#0F172A" }}>{g.supplier}</div>
-              {g.rows.map((c) => (
-                <div key={c.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 16px" }}>
-                  <form action={defaultAction} style={{ display: "flex" }}>
-                    <input type="hidden" name="id" value={c.id} />
-                    <button
-                      type="submit"
-                      title={c.isDefault ? "Default contact" : "Make default"}
-                      disabled={c.isDefault}
-                      style={{ border: "none", background: "transparent", cursor: c.isDefault ? "default" : "pointer", display: "flex", color: c.isDefault ? "#F59E0B" : "#CBD5E1" }}
-                    >
-                      <Star size={15} fill={c.isDefault ? "#F59E0B" : "none"} />
-                    </button>
-                  </form>
-                  <div style={{ flex: 1 }}>
-                    <div style={{ fontSize: 13.5, color: "#0F172A" }}>
-                      {c.name ? `${c.name} · ` : ""}
-                      {c.email}
-                    </div>
-                    <div style={{ fontSize: 11.5, color: "#94A3B8" }}>{CONTACT_SOURCE[c.source] ?? c.source}</div>
-                  </div>
-                  <form action={deleteAction}>
-                    <input type="hidden" name="id" value={c.id} />
-                    <button type="submit" title="Remove" style={{ border: "none", background: "transparent", cursor: "pointer", color: "#DC2626", display: "flex" }}>
-                      <Trash2 size={15} />
-                    </button>
-                  </form>
-                </div>
-              ))}
-            </div>
-          ))}
-        </Panel>
-      )}
-
-      <Panel style={{ padding: 20, maxWidth: 620, marginTop: 18 }}>
-        <h3 style={{ fontSize: 15, fontWeight: 600, margin: 0, marginBottom: 12 }}>Add a contact</h3>
+      {/* Add a contact — one row across the full width */}
+      <Panel style={{ padding: 20, marginBottom: 18 }}>
+        <h3 style={{ fontSize: 15, fontWeight: 600, margin: 0, marginBottom: 4 }}>Add a contact</h3>
         <form action={addAction}>
-          <div style={{ display: "flex", gap: 12 }}>
-            <div style={{ flex: 1.2 }}>
+          <div style={{ display: "flex", gap: 12, alignItems: "flex-end", flexWrap: "wrap" }}>
+            <div style={{ flex: "1.2 1 220px" }}>
               <label style={label}>Supplier</label>
               <input name="supplier" required style={input} placeholder="Gusswerk Hartmann GmbH" />
             </div>
-            <div style={{ flex: 1 }}>
+            <div style={{ flex: "1 1 180px" }}>
               <label style={label}>Contact person (optional)</label>
               <input name="name" style={input} />
             </div>
-          </div>
-          <label style={label}>Email</label>
-          <input name="email" type="email" required style={input} placeholder="orders@supplier.de" />
-          {addState.error && <p style={err}>{addState.error}</p>}
-          <div style={{ marginTop: 14 }}>
-            <Button size="sm" disabled={adding}>
+            <div style={{ flex: "1.2 1 220px" }}>
+              <label style={label}>Email</label>
+              <input name="email" type="email" required style={input} placeholder="orders@supplier.de" />
+            </div>
+            <Button size="sm" disabled={adding} style={{ height: 38 }}>
               {adding ? <Loader2 className="animate-spin" size={15} /> : null} Add contact
             </Button>
           </div>
+          {addState.error && <p style={err}>{addState.error}</p>}
         </form>
+      </Panel>
+
+      {/* All contacts */}
+      <Panel style={{ padding: 0, overflow: "hidden" }}>
+        {contacts.length === 0 ? (
+          <div style={{ padding: 20, fontSize: 13.5, color: "#64748B" }}>
+            No contacts yet. They appear automatically once confirmations arrive by email — or add one above.
+          </div>
+        ) : (
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13.5 }}>
+            <thead>
+              <tr style={{ textAlign: "left", color: "#94A3B8", fontSize: 12, borderBottom: "1px solid #E2E8F0" }}>
+                <th style={{ ...th, width: 44 }} title="Default contact — prefills the To: field of reminders" />
+                <th style={th}>Supplier</th>
+                <th style={th}>Contact person</th>
+                <th style={th}>Email</th>
+                <th style={th}>Source</th>
+                <th style={{ ...th, width: 44 }} />
+              </tr>
+            </thead>
+            <tbody>
+              {contacts.map((c, i) => (
+                <tr key={c.id} style={{ borderTop: i === 0 ? "none" : "1px solid #EEF1F6" }}>
+                  <td style={{ ...td, paddingLeft: 16 }}>
+                    <form action={defaultAction} style={{ display: "flex" }}>
+                      <input type="hidden" name="id" value={c.id} />
+                      <button
+                        type="submit"
+                        title={c.isDefault ? "Default contact" : "Make default"}
+                        disabled={c.isDefault}
+                        style={{ border: "none", background: "transparent", cursor: c.isDefault ? "default" : "pointer", display: "flex", color: c.isDefault ? "#F59E0B" : "#CBD5E1", padding: 0 }}
+                      >
+                        <Star size={15} fill={c.isDefault ? "#F59E0B" : "none"} />
+                      </button>
+                    </form>
+                  </td>
+                  <td style={{ ...td, fontWeight: 600, color: "#0F172A" }}>{c.supplier}</td>
+                  <td style={{ ...td, color: c.name ? "#0F172A" : "#CBD5E1" }}>{c.name ?? "—"}</td>
+                  <td style={{ ...td, color: "#0F172A" }}>{c.email}</td>
+                  <td style={{ ...td, color: "#94A3B8", fontSize: 12.5 }}>{CONTACT_SOURCE[c.source] ?? c.source}</td>
+                  <td style={{ ...td, paddingRight: 16 }}>
+                    <form action={deleteAction} style={{ display: "flex", justifyContent: "flex-end" }}>
+                      <input type="hidden" name="id" value={c.id} />
+                      <button type="submit" title="Remove" style={{ border: "none", background: "transparent", cursor: "pointer", color: "#DC2626", display: "flex", padding: 0 }}>
+                        <Trash2 size={15} />
+                      </button>
+                    </form>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </Panel>
     </div>
   );
 }
 
 const h2: React.CSSProperties = { fontSize: 22, fontWeight: 700, margin: 0, marginBottom: 6 };
-const sub: React.CSSProperties = { fontSize: 13, color: "#64748B", marginTop: 0, marginBottom: 18 };
+const sub: React.CSSProperties = { fontSize: 13, color: "#64748B", marginTop: 0, marginBottom: 18, maxWidth: 720 };
 const label: React.CSSProperties = { display: "block", fontSize: 12, fontWeight: 600, color: "#64748B", margin: "12px 0 6px" };
-const input: React.CSSProperties = { width: "100%", padding: "9px 11px", border: "1px solid #E2E8F0", borderRadius: 8, fontSize: 14, color: "#0F172A", boxSizing: "border-box" };
+const input: React.CSSProperties = { width: "100%", padding: "9px 11px", border: "1px solid #E2E8F0", borderRadius: 8, fontSize: 14, color: "#0F172A", boxSizing: "border-box", height: 38 };
 const err: React.CSSProperties = { fontSize: 13, color: "#DC2626", marginTop: 12, marginBottom: 0 };
+const th: React.CSSProperties = { padding: "10px 8px", fontWeight: 600 };
+const td: React.CSSProperties = { padding: "9px 8px", verticalAlign: "middle" };
