@@ -55,8 +55,10 @@ export async function middleware(request: NextRequest) {
 }
 
 export const config = {
-  // Run on everything except Next internals and static assets.
+  // Run only on PAGE navigations. API routes self-verify the session (getSession
+  // calls getUser), so running the middleware's getUser on them too just doubles
+  // the auth round-trip. Also skip Next internals and static assets.
   matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|css|js)$).*)",
+    "/((?!api|_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|css|js)$).*)",
   ],
 };

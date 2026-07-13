@@ -156,27 +156,32 @@ export async function getAwaiting(signature?: Signature): Promise<AwaitingResult
 
   // Open PO lines only.
   const cid = getCompanyId();
-  const openPos = await paginate<OpenPoRow>(() =>
-    sb
-      .from("pos")
-      .select("po_number, position, supplier, article, po_date, requested_date")
-      .eq("company_id", cid)
-      .eq("status", "open")
-      .order("po_date", { ascending: true }),
-  );
+  // These four reads are independent — run them concurrently instead of chaining
+  // four sequential round-trips.
+  const [openPos, matched, chasers, deadlines] = await Promise.all([
+    paginate<OpenPoRow>(() =>
+      sb
+        .from("pos")
+        .select("po_number, position, supplier, article, po_date, requested_date")
+        .eq("company_id", cid)
+        .eq("status", "open")
+        .order("po_date", { ascending: true }),
+    ),
+    paginate<{ po_number: string; overall_bucket: string }>(() =>
+      sb.from("matches").select("po_number, overall_bucket").eq("company_id", cid),
+    ),
+    getChasers(),
+    getDeadlines(),
+  ]);
 
   // PO numbers that already have an AB match (matched or deviating) are not "awaiting".
-  const matched = await paginate<{ po_number: string; overall_bucket: string }>(() =>
-    sb.from("matches").select("po_number, overall_bucket").eq("company_id", cid),
-  );
   const hasAb = new Set(
     matched
       .filter((m) => m.overall_bucket !== "no_po")
       .map((m) => m.po_number as string),
   );
 
-  const chasers = await getChasers();
-  const { overdue_days, level2_days } = await getDeadlines();
+  const { overdue_days, level2_days } = deadlines;
 
   // One card per PO (earliest po_date line represents it).
   const byPo = new Map<string, OpenPoRow>();
@@ -248,13 +253,16 @@ export interface Overview {
 }
 
 export async function getOverview(): Promise<Overview> {
-  const digest = await getDigest();
-  const deviations = await getDeviationCards();
-  const awaiting = await getAwaiting();
   const sb = getSupabase();
-  const exportRows = await paginate<{ positions: unknown }>(() =>
-    sb.from("matches").select("positions").eq("company_id", getCompanyId()),
-  );
+  const cid = getCompanyId();
+  const [digest, deviations, awaiting, exportRows] = await Promise.all([
+    getDigest(),
+    getDeviationCards(),
+    getAwaiting(),
+    paginate<{ positions: unknown }>(() =>
+      sb.from("matches").select("positions").eq("company_id", cid),
+    ),
+  ]);
   let exportReady = 0;
   for (const m of exportRows) {
     const positions = (m.positions as PositionResult[]) ?? [];

@@ -42,18 +42,25 @@ function daysSince(iso: string | null): number {
 export async function getInbox(): Promise<InboxData> {
   const sb = getSupabase();
   const cid = getCompanyId();
-  const accepted = await getAcceptedKeys();
 
-  // Confirmations: every AB + its (single) match.
-  const { data: abs } = await sb
-    .from("abs")
-    .select("id, ab_number, supplier, po_number, doc_kind, received_at")
-    .eq("company_id", cid)
-    .order("received_at", { ascending: false });
-  const { data: matchesData } = await sb
-    .from("matches")
-    .select("ab_id, po_number, overall_bucket, positions")
-    .eq("company_id", cid);
+  // Every read the inbox needs is independent — fire them concurrently instead
+  // of six sequential round-trips.
+  const [accepted, absRes, matchesRes, awaiting, digest] = await Promise.all([
+    getAcceptedKeys(),
+    sb
+      .from("abs")
+      .select("id, ab_number, supplier, po_number, doc_kind, received_at")
+      .eq("company_id", cid)
+      .order("received_at", { ascending: false }),
+    sb
+      .from("matches")
+      .select("ab_id, po_number, overall_bucket, positions")
+      .eq("company_id", cid),
+    getAwaiting(),
+    getDigest(),
+  ]);
+  const abs = absRes.data;
+  const matchesData = matchesRes.data;
   const matchByAb = new Map<string, { bucket: string; positions: PositionResult[]; po_number: string | null }>();
   for (const m of matchesData ?? []) {
     matchByAb.set(m.ab_id as string, {
@@ -114,7 +121,6 @@ export async function getInbox(): Promise<InboxData> {
   }
 
   // Overdue POs (no confirmation).
-  const awaiting = await getAwaiting();
   for (const o of awaiting.overdue) {
     rows.push({
       id: `po:${o.poNumber}`,
@@ -141,7 +147,6 @@ export async function getInbox(): Promise<InboxData> {
     done: rows.filter((r) => r.tabs.includes("done")).length,
   };
 
-  const digest = await getDigest();
   return { rows, counts, digest, digestCount: digest.length };
 }
 
@@ -168,26 +173,25 @@ export interface PoLineItemRow {
 export async function getPoLineItems(): Promise<PoLineItemRow[]> {
   const sb = getSupabase();
   const cid = getCompanyId();
-  const { data: pos } = await sb
-    .from("pos")
-    .select("po_number, position, supplier, article, ordered_qty, requested_date, confirmed_date, confirmed_source, status")
-    .eq("company_id", cid)
-    .neq("status", "archived")
-    .order("po_number", { ascending: true })
-    .order("position", { ascending: true });
-
-  const accepted = await getAcceptedKeys();
-  const { data: matchesData } = await sb
-    .from("matches")
-    .select("po_number, positions")
-    .eq("company_id", cid);
+  const [posRes, accepted, matchesRes, awaiting] = await Promise.all([
+    sb
+      .from("pos")
+      .select("po_number, position, supplier, article, ordered_qty, requested_date, confirmed_date, confirmed_source, status")
+      .eq("company_id", cid)
+      .neq("status", "archived")
+      .order("po_number", { ascending: true })
+      .order("position", { ascending: true }),
+    getAcceptedKeys(),
+    sb.from("matches").select("po_number, positions").eq("company_id", cid),
+    getAwaiting(),
+  ]);
+  const pos = posRes.data;
   const matchPos = new Map<string, { bucket: string; confirmed_date: string | null }>();
-  for (const m of matchesData ?? []) {
+  for (const m of matchesRes.data ?? []) {
     for (const p of (m.positions as PositionResult[]) ?? []) {
       if (p.position != null) matchPos.set(`${m.po_number}|${p.position}`, { bucket: p.bucket, confirmed_date: p.confirmed_date });
     }
   }
-  const awaiting = await getAwaiting();
   const overdueSet = new Set(awaiting.overdue.map((o) => o.poNumber));
 
   const rows: PoLineItemRow[] = [];
@@ -304,28 +308,14 @@ export async function getDrawer(
     abId = abList && abList.length ? (abList[0].id as string) : null;
   }
 
-  const accepted = await getAcceptedKeys();
-
-  // AB record + extraction + match
-  let abRow: Record<string, unknown> | null = null;
-  let extraction: unknown = null;
-  let match: { overall_bucket: string; positions: PositionResult[] } | null = null;
-  let originalUrl: string | null = null;
-
-  if (abId) {
-    const { data: ab } = await sb.from("abs").select("*").eq("company_id", cid).eq("id", abId).limit(1).single();
-    abRow = ab as Record<string, unknown>;
-    const { data: ex } = await sb
-      .from("extractions")
-      .select("raw_output")
-      .eq("ab_id", abId)
-      .order("created_at", { ascending: false })
-      .limit(1);
-    extraction = ex && ex.length ? ex[0].raw_output : null;
-    const { data: m } = await sb.from("matches").select("overall_bucket, positions").eq("ab_id", abId).limit(1);
-    match = m && m.length ? { overall_bucket: m[0].overall_bucket as string, positions: (m[0].positions as PositionResult[]) ?? [] } : null;
-    if (abRow?.storage_path) originalUrl = await signedDocumentUrl(abRow.storage_path as string);
-  }
+  // Fetch the accepted-decisions set, the AB bundle, and the timeline all at
+  // once — none depends on the others once abId/poNumber are known.
+  const [accepted, abBundle, timeline] = await Promise.all([
+    getAcceptedKeys(),
+    loadAbBundle(sb, cid, abId),
+    poNumber ? buildTimeline(poNumber) : Promise.resolve([] as TimelineEvent[]),
+  ]);
+  const { abRow, extraction, match, originalUrl } = abBundle;
 
   const lineItems: DrawerLineItem[] = (match?.positions ?? []).map((p) => {
     const resolved = p.bucket === "match" || accepted.has(`${poNumber}|${p.position}`) || accepted.has(`${poNumber}|*`);
@@ -365,8 +355,6 @@ export async function getDrawer(
       };
     }
   }
-
-  const timeline = poNumber ? await buildTimeline(poNumber) : [];
 
   const status: InboxStatus =
     context === "overdue"
@@ -409,16 +397,47 @@ function extractEmail(s: string | null | undefined): string | null {
   return m ? m[0] : null;
 }
 
+// The AB row + its latest extraction + match + a signed original-document URL.
+// The three table reads run concurrently.
+async function loadAbBundle(
+  sb: ReturnType<typeof getSupabase>,
+  cid: string,
+  abId: string | null,
+): Promise<{
+  abRow: Record<string, unknown> | null;
+  extraction: unknown;
+  match: { overall_bucket: string; positions: PositionResult[] } | null;
+  originalUrl: string | null;
+}> {
+  if (!abId) return { abRow: null, extraction: null, match: null, originalUrl: null };
+  const [abRes, exRes, mRes] = await Promise.all([
+    sb.from("abs").select("*").eq("company_id", cid).eq("id", abId).limit(1).single(),
+    sb.from("extractions").select("raw_output").eq("ab_id", abId).order("created_at", { ascending: false }).limit(1),
+    sb.from("matches").select("overall_bucket, positions").eq("ab_id", abId).limit(1),
+  ]);
+  const abRow = (abRes.data as Record<string, unknown>) ?? null;
+  const extraction = exRes.data && exRes.data.length ? exRes.data[0].raw_output : null;
+  const match =
+    mRes.data && mRes.data.length
+      ? { overall_bucket: mRes.data[0].overall_bucket as string, positions: (mRes.data[0].positions as PositionResult[]) ?? [] }
+      : null;
+  const originalUrl = abRow?.storage_path ? await signedDocumentUrl(abRow.storage_path as string) : null;
+  return { abRow, extraction, match, originalUrl };
+}
+
 async function buildTimeline(poNumber: string): Promise<TimelineEvent[]> {
   const sb = getSupabase();
   const cid = getCompanyId();
   const events: TimelineEvent[] = [];
 
-  const { data: abList } = await sb
-    .from("abs")
-    .select("id, source, received_at")
-    .eq("company_id", cid)
-    .eq("po_number", poNumber);
+  // Wave 1: the four po-keyed reads are independent — run them together.
+  const [abRes, decRes, chRes, posRes] = await Promise.all([
+    sb.from("abs").select("id, source, received_at").eq("company_id", cid).eq("po_number", poNumber),
+    sb.from("decisions").select("created_at, kind, position, confirmed_date").eq("company_id", cid).eq("po_number", poNumber),
+    sb.from("chasers").select("history").eq("company_id", cid).eq("po_number", poNumber),
+    sb.from("pos").select("confirmed_source, status, updated_at, archived_at, confirmed_date").eq("company_id", cid).eq("po_number", poNumber),
+  ]);
+  const abList = abRes.data;
   const abIds = (abList ?? []).map((a) => a.id as string);
   for (const a of abList ?? []) {
     events.push({
@@ -428,19 +447,17 @@ async function buildTimeline(poNumber: string): Promise<TimelineEvent[]> {
     });
   }
 
+  // Wave 2: extraction + match events need the ab ids from wave 1.
   if (abIds.length) {
-    const { data: exs } = await sb.from("extractions").select("created_at, model").in("ab_id", abIds);
-    for (const e of exs ?? []) events.push({ at: e.created_at as string, kind: "extraction", label: `Read by ${e.model}` });
-    const { data: ms } = await sb.from("matches").select("created_at, overall_bucket").in("ab_id", abIds);
-    for (const m of ms ?? []) events.push({ at: m.created_at as string, kind: "match", label: `Match result: ${m.overall_bucket}` });
+    const [exs, ms] = await Promise.all([
+      sb.from("extractions").select("created_at, model").in("ab_id", abIds),
+      sb.from("matches").select("created_at, overall_bucket").in("ab_id", abIds),
+    ]);
+    for (const e of exs.data ?? []) events.push({ at: e.created_at as string, kind: "extraction", label: `Read by ${e.model}` });
+    for (const m of ms.data ?? []) events.push({ at: m.created_at as string, kind: "match", label: `Match result: ${m.overall_bucket}` });
   }
 
-  const { data: decs } = await sb
-    .from("decisions")
-    .select("created_at, kind, position, confirmed_date")
-    .eq("company_id", cid)
-    .eq("po_number", poNumber);
-  for (const d of decs ?? []) {
+  for (const d of decRes.data ?? []) {
     const verb = d.kind === "accept" ? "Accepted" : d.kind === "escalate" ? "Escalated" : "Pushback drafted";
     events.push({
       at: d.created_at as string,
@@ -449,20 +466,13 @@ async function buildTimeline(poNumber: string): Promise<TimelineEvent[]> {
     });
   }
 
-  const { data: chs } = await sb.from("chasers").select("history").eq("company_id", cid).eq("po_number", poNumber);
-  for (const c of chs ?? []) {
+  for (const c of chRes.data ?? []) {
     for (const h of (c.history as { at: string; action: string }[]) ?? []) {
       events.push({ at: h.at, kind: "chaser", label: chaserLabel(h.action) });
     }
   }
 
-  // Import-driven events.
-  const { data: posRows } = await sb
-    .from("pos")
-    .select("confirmed_source, status, updated_at, archived_at, confirmed_date")
-    .eq("company_id", cid)
-    .eq("po_number", poNumber);
-  for (const p of posRows ?? []) {
+  for (const p of posRes.data ?? []) {
     if (p.status === "confirmed" && p.confirmed_source === "sap") {
       events.push({ at: p.updated_at as string, kind: "import", label: `Confirmed via SAP import` });
     }

@@ -1,4 +1,5 @@
 import "server-only";
+import { cache } from "react";
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
 import { config } from "@/lib/config";
@@ -55,11 +56,12 @@ export interface SessionContext {
   company: Company;
 }
 
-// The authenticated user plus their profile + company, or null if not signed in
-// (or signed in without a completed profile/company). Profile/company are read
-// with the service-role client for reliability (avoids RLS edge cases on the
-// bootstrap path); the identity itself comes from the verified session.
-export async function getSession(): Promise<SessionContext | null> {
+// The authenticated user plus their profile + company, or null if not signed in.
+// Wrapped in React cache() so the root layout, the page, and any nested call in
+// the SAME request share ONE auth check + ONE DB query instead of repeating them
+// (previously 2-3× getUser network round-trips + 4-6 queries per page). Profile
+// and company are fetched in a single joined query.
+export const getSession = cache(async (): Promise<SessionContext | null> => {
   const sb = await createSupabaseServerClient();
   const {
     data: { user },
@@ -69,24 +71,26 @@ export async function getSession(): Promise<SessionContext | null> {
   const admin = getSupabase();
   const { data: profile } = await admin
     .from("profiles")
-    .select("id, company_id, name, email, role")
+    .select("id, company_id, name, email, role, companies(id, name, intake_email, overdue_days, level2_days)")
     .eq("id", user.id)
     .limit(1)
     .single();
   if (!profile || !profile.company_id) return null;
 
-  const { data: company } = await admin
-    .from("companies")
-    .select("id, name, intake_email, overdue_days, level2_days")
-    .eq("id", profile.company_id)
-    .limit(1)
-    .single();
+  const rel = profile.companies as unknown;
+  const company = (Array.isArray(rel) ? rel[0] : rel) as Company | null;
   if (!company) return null;
 
   return {
     userId: user.id,
     email: user.email ?? null,
-    profile: profile as Profile,
-    company: company as Company,
+    profile: {
+      id: profile.id,
+      company_id: profile.company_id,
+      name: profile.name,
+      email: profile.email,
+      role: profile.role,
+    },
+    company,
   };
-}
+});
