@@ -8,8 +8,6 @@ import MatchingClient from "@/components/MatchingClient";
 
 export const dynamic = "force-dynamic";
 
-const TABS = ["inbox", "all", "done"] as const;
-
 export default async function MatchingPage({
   searchParams,
 }: {
@@ -19,9 +17,17 @@ export default async function MatchingPage({
   const session = await getSession();
   if (!session) redirect("/login");
   const { tab } = await searchParams;
-  const initialTab: MatchTab = (TABS as readonly string[]).includes(tab ?? "")
-    ? (tab as MatchTab)
-    : "inbox";
+
+  // Legacy deep links: the old "all" and "done" tabs are now the All POs lens
+  // ("done" preselecting the Done status filter).
+  let initialTab: MatchTab = "inbox";
+  let initialStatus = "";
+  if (tab === "orders" || tab === "all") initialTab = "orders";
+  else if (tab === "done") {
+    initialTab = "orders";
+    initialStatus = "done";
+  }
+
   const data = await runWithCompany(session.company.id, () => getMatching());
-  return <MatchingClient data={data} initialTab={initialTab} />;
+  return <MatchingClient data={data} initialTab={initialTab} initialStatus={initialStatus} />;
 }

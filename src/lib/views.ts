@@ -1,14 +1,13 @@
 import "server-only";
 import { getSupabase, signedDocumentUrl } from "@/lib/supabase";
 import { getCompanyId } from "@/lib/tenant";
-import { todayIso, formatEn } from "@/lib/dates";
+import { businessDaysBetween, todayIso, formatEn } from "@/lib/dates";
 import { getAcceptedKeys } from "@/lib/store";
 import { getDefaultContact } from "@/lib/contacts";
 import { getDeadlines } from "@/lib/settings";
 import { getSendingAccount } from "@/lib/mail/store";
 import { getAwaiting, getDigest } from "@/lib/readmodel";
 import { findingLabelEn } from "@/lib/findings";
-import { needsHuman } from "@/lib/types";
 import type {
   EffectiveStatus,
   Finding,
@@ -25,63 +24,70 @@ function daysSince(iso: string | null): number {
 }
 
 
-// ── Matching: one line-grain spine, three lenses (Inbox / All / Done) ────────
+// ── Matching: PO-grain cards, two lenses (Inbox / All POs) ───────────────────
+//
+// One card per PO. The Inbox is the subset that needs a human, grouped by the
+// ACTION to take (decide / chase / check); All POs is every card, filterable by
+// status. An AB whose PO isn't in SAP yet is a normal card too (status
+// `waiting_import`) — it only enters the Inbox (queue `check`) once it has been
+// stuck longer than the overdue window, because until then the next import
+// resolves it with no human step.
 
-export type MatchTab = "inbox" | "all" | "done";
+export type MatchTab = "inbox" | "orders";
+export type MatchQueue = "decide" | "chase" | "check";
+export type CardStatus = EffectiveStatus | "waiting_import";
 
-export interface MatchLineRow {
+export interface PoCard {
   poNumber: string;
-  position: number;
   supplier: string | null;
-  article: string | null;
-  orderedQty: number | null;
-  confirmedQty: number | null;
-  unitPrice: number | null;
-  confirmedPrice: number | null;
-  requestedDate: string | null;
-  confirmedDate: string | null;
-  status: EffectiveStatus;
+  lineCount: number; // 0 for waiting_import cards (no spine lines yet)
+  deviatingCount: number;
+  status: CardStatus; // worst line status (by urgency)
+  queue: MatchQueue | null; // null → All POs only, nothing to do
   keyFindings: string | null;
-  abId: string | null; // source AB, for the drawer
+  requestedDate: string | null; // earliest requested among lines
+  confirmedDate: string | null; // latest confirmed among lines
   ageDays: number;
   urgency: number;
-  tabs: MatchTab[];
+  abId: string | null; // waiting_import cards open the AB drawer
+  abNumber: string | null;
 }
 
 export interface MatchingData {
-  rows: MatchLineRow[];
-  counts: Record<MatchTab, number>;
-  unmatchedDocs: UnmatchedDoc[]; // ABs whose PO isn't in SAP yet (auto-rematch on import)
+  cards: PoCard[];
+  counts: { inbox: number; all: number };
   digestCount: number;
 }
 
-export interface UnmatchedDoc {
-  abId: string;
-  poNumber: string | null;
-  supplier: string | null;
-  abNumber: string | null;
-  receivedAt: string | null;
-}
-
-const STATUS_URGENCY: Record<EffectiveStatus, number> = {
+const STATUS_URGENCY: Record<CardStatus, number> = {
   overdue: 1000,
   to_review: 800,
   externally_changed: 700,
+  waiting_import: 600,
   awaiting: 300,
   confirmed: 100,
   exported: 50,
   archived: 0,
 };
 
+interface LineInfo {
+  status: EffectiveStatus;
+  supplier: string | null;
+  requestedDate: string | null;
+  confirmedDate: string | null;
+  findingsSummary: string | null;
+  ageDays: number;
+}
+
 export async function getMatching(): Promise<MatchingData> {
   const sb = getSupabase();
   const cid = getCompanyId();
 
-  const [posRes, awaiting, unmatchedRes, digest] = await Promise.all([
+  const [posRes, awaiting, unmatchedRes, digest, deadlines] = await Promise.all([
     sb
       .from("pos")
       .select(
-        "po_number, position, supplier, article, ordered_qty, unit_price, confirmed_qty, confirmed_price, requested_date, confirmed_date, status, findings_summary, source_ab_id, exported_at, po_date",
+        "po_number, position, supplier, requested_date, confirmed_date, status, findings_summary, exported_at",
       )
       .eq("company_id", cid)
       .order("po_number", { ascending: true })
@@ -94,6 +100,7 @@ export async function getMatching(): Promise<MatchingData> {
       .eq("doc_kind", "ab")
       .order("received_at", { ascending: false }),
     getDigest(),
+    getDeadlines(),
   ]);
 
   // PO numbers currently overdue (awaiting + past grace, not snoozed), and their
@@ -102,69 +109,117 @@ export async function getMatching(): Promise<MatchingData> {
   const overdueWait = new Map<string, number>();
   for (const o of awaiting.overdue) overdueWait.set(o.poNumber, o.businessDaysWaiting);
 
-  const rows: MatchLineRow[] = [];
+  // Fold the line spine into per-PO buckets, deriving each line's effective
+  // status (`overdue`, `exported`) at read time exactly as before.
+  const byPo = new Map<string, LineInfo[]>();
   for (const line of posRes.data ?? []) {
     const stored = line.status as MatchStatus;
     const poNumber = line.po_number as string;
 
-    // Effective status: derive `overdue` and `exported` at read time.
     let status: EffectiveStatus = stored;
     if (stored === "awaiting" && overdueWait.has(poNumber)) status = "overdue";
     else if (stored === "confirmed" && line.exported_at) status = "exported";
-
-    const tabs: MatchTab[] = [];
-    if (stored !== "archived") tabs.push("all");
-    if (needsHuman(status)) tabs.push("inbox");
-    if (status === "confirmed" || status === "exported" || stored === "archived") {
-      tabs.push("done");
-    }
 
     const ageDays =
       status === "overdue"
         ? overdueWait.get(poNumber) ?? 0
         : daysSince((line.confirmed_date as string) ?? null);
 
-    rows.push({
-      poNumber,
-      position: line.position as number,
+    const list = byPo.get(poNumber) ?? [];
+    list.push({
+      status,
       supplier: line.supplier as string | null,
-      article: line.article as string | null,
-      orderedQty: line.ordered_qty as number | null,
-      confirmedQty: line.confirmed_qty as number | null,
-      unitPrice: line.unit_price as number | null,
-      confirmedPrice: line.confirmed_price as number | null,
       requestedDate: line.requested_date as string | null,
       confirmedDate: line.confirmed_date as string | null,
-      status,
-      keyFindings: (line.findings_summary as string | null) ?? statusLabel(status),
-      abId: (line.source_ab_id as string | null) ?? null,
+      findingsSummary: (line.findings_summary as string | null) ?? null,
       ageDays,
-      urgency: STATUS_URGENCY[status] + ageDays,
-      tabs,
+    });
+    byPo.set(poNumber, list);
+  }
+
+  const cards: PoCard[] = [];
+  for (const [poNumber, lines] of byPo) {
+    const worst = lines.reduce((a, b) =>
+      STATUS_URGENCY[b.status] > STATUS_URGENCY[a.status] ? b : a,
+    );
+    const deviatingCount = lines.filter((l) => l.status === "to_review").length;
+
+    // The action this PO needs, if any. A deviation to decide beats everything
+    // (it blocks the export); silence means chasing; SAP drift means checking.
+    const queue: MatchQueue | null =
+      deviatingCount > 0
+        ? "decide"
+        : worst.status === "overdue"
+          ? "chase"
+          : lines.some((l) => l.status === "externally_changed")
+            ? "check"
+            : null;
+
+    const summary = worst.findingsSummary ?? statusLabel(worst.status);
+    const keyFindings =
+      deviatingCount > 0 && lines.length > 1
+        ? `${deviatingCount} of ${lines.length} lines — ${summary}`
+        : summary;
+
+    const requested = lines.map((l) => l.requestedDate).filter(Boolean).sort();
+    const confirmed = lines.map((l) => l.confirmedDate).filter(Boolean).sort();
+    const ageDays = Math.max(...lines.map((l) => l.ageDays));
+
+    cards.push({
+      poNumber,
+      supplier: worst.supplier ?? lines.find((l) => l.supplier)?.supplier ?? null,
+      lineCount: lines.length,
+      deviatingCount,
+      status: worst.status,
+      queue,
+      keyFindings,
+      requestedDate: (requested[0] as string) ?? null,
+      confirmedDate: (confirmed[confirmed.length - 1] as string) ?? null,
+      ageDays,
+      urgency: STATUS_URGENCY[worst.status] + ageDays,
+      abId: null,
+      abNumber: null,
     });
   }
 
-  rows.sort((a, b) => b.urgency - a.urgency);
-
-  const unmatchedDocs: UnmatchedDoc[] = [];
+  // ABs whose PO isn't in SAP yet: normal cards with status `waiting_import`.
+  // Fresh ones need nobody (auto-match on next import); one stuck past the
+  // overdue window escalates into the Inbox as a `check`.
+  const today = todayIso();
   for (const d of unmatchedRes.data ?? []) {
     if (d.matched_at) continue;
-    unmatchedDocs.push({
-      abId: d.id as string,
-      poNumber: d.po_number as string | null,
+    const receivedIso = (d.received_at as string | null)?.slice(0, 10) ?? today;
+    const waitingDays = businessDaysBetween(receivedIso, today);
+    const stuck = waitingDays > deadlines.overdue_days;
+    cards.push({
+      poNumber: (d.po_number as string | null) ?? "—",
       supplier: d.supplier as string | null,
-      abNumber: d.ab_number as string | null,
-      receivedAt: d.received_at as string | null,
+      lineCount: 0,
+      deviatingCount: 0,
+      status: "waiting_import",
+      queue: stuck ? "check" : null,
+      keyFindings: stuck
+        ? `Confirmation waiting ${waitingDays} business days — PO still not in SAP list`
+        : "Confirmation arrived — PO not in SAP list yet, auto-matches on next import",
+      requestedDate: null,
+      confirmedDate: null,
+      ageDays: waitingDays,
+      urgency: STATUS_URGENCY.waiting_import + waitingDays,
+      abId: d.id as string,
+      abNumber: (d.ab_number as string | null) ?? null,
     });
   }
 
-  const counts: Record<MatchTab, number> = {
-    inbox: rows.filter((r) => r.tabs.includes("inbox")).length + unmatchedDocs.length,
-    all: rows.filter((r) => r.tabs.includes("all")).length,
-    done: rows.filter((r) => r.tabs.includes("done")).length,
-  };
+  cards.sort((a, b) => b.urgency - a.urgency);
 
-  return { rows, counts, unmatchedDocs, digestCount: digest.length };
+  return {
+    cards,
+    counts: {
+      inbox: cards.filter((c) => c.queue !== null).length,
+      all: cards.length,
+    },
+    digestCount: digest.length,
+  };
 }
 
 function statusLabel(s: EffectiveStatus): string {

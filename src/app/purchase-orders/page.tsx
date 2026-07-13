@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 
-// Purchase Orders merged into the unified Matching workspace (All orders lens).
+// Purchase Orders merged into the unified Matching workspace (All POs lens).
 export default function PurchaseOrdersRedirect() {
-  redirect("/matching?tab=all");
+  redirect("/matching?tab=orders");
 }

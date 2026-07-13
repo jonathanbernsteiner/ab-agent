@@ -72,6 +72,7 @@ const STATUS_STYLES: Record<string, { label: string; fg: string; bg: string }> =
   exported: { label: "Exported", fg: "var(--ok)", bg: "var(--ok-bg)" },
   externally_changed: { label: "Changed in SAP", fg: "var(--overdue)", bg: "var(--overdue-bg)" },
   archived: { label: "Closed", fg: "var(--pending)", bg: "var(--pending-bg)" },
+  waiting_import: { label: "Waiting for import", fg: "var(--pending)", bg: "var(--pending-bg)" },
 };
 
 export function StatusPill({ status, label }: { status: string; label?: string }) {

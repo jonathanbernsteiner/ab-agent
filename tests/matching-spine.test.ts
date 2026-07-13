@@ -83,39 +83,67 @@ async function ingest(raw: ReturnType<typeof rawAb>) {
   return { abId, match };
 }
 
-function rowFor(data: Awaited<ReturnType<typeof getMatching>>, po: string, pos: number) {
-  return data.rows.find((r) => r.poNumber === po && r.position === pos)!;
+function cardFor(data: Awaited<ReturnType<typeof getMatching>>, po: string) {
+  return data.cards.find((c) => c.poNumber === po)!;
 }
 
 beforeEach(() => {
   installFakeDb();
 });
 
-test("a clean confirmation makes the line 'confirmed' and puts it in Done, not Inbox", async () => {
+test("a clean confirmation makes the PO 'confirmed' with no Inbox queue", async () => {
   await runImport([line({ po_number: "4500000001", position: 10 })], "d1.csv", {});
   await ingest(rawAb({ po: "4500000001", positions: [{ position: 10, date: "2026-07-20" }] }));
 
   const m = await getMatching();
-  const r = rowFor(m, "4500000001", 10);
-  assert.equal(r.status, "confirmed");
-  assert.equal(r.confirmedDate, "2026-07-20");
-  assert.ok(r.tabs.includes("done"));
-  assert.ok(!r.tabs.includes("inbox"), "a clean confirmation needs no human");
+  const c = cardFor(m, "4500000001");
+  assert.equal(c.status, "confirmed");
+  assert.equal(c.confirmedDate, "2026-07-20");
+  assert.equal(c.queue, null, "a clean confirmation needs no human");
+  assert.equal(m.counts.inbox, 0);
 });
 
-test("a deviating confirmation makes the line 'to_review' and surfaces it in Inbox", async () => {
+test("a deviating confirmation queues the PO under 'decide'", async () => {
   await runImport([line({ po_number: "4500000002", position: 10, requested_date: "2026-08-01" })], "d1.csv", {});
   // Confirmed a week later than requested → date_later deviation.
   await ingest(rawAb({ po: "4500000002", positions: [{ position: 10, date: "2026-08-08" }] }));
 
   const m = await getMatching();
-  const r = rowFor(m, "4500000002", 10);
-  assert.equal(r.status, "to_review");
-  assert.ok(r.tabs.includes("inbox"));
-  assert.match(r.keyFindings ?? "", /Date/);
+  const c = cardFor(m, "4500000002");
+  assert.equal(c.status, "to_review");
+  assert.equal(c.queue, "decide");
+  assert.match(c.keyFindings ?? "", /Date/);
 });
 
-test("accepting a deviation moves the line from to_review to confirmed (leaves Inbox)", async () => {
+test("a PO with one deviating line among several shows 'x of y' and queues 'decide'", async () => {
+  await runImport(
+    [
+      line({ po_number: "4500000006", position: 10, requested_date: "2026-08-01" }),
+      line({ po_number: "4500000006", position: 20, requested_date: "2026-08-01" }),
+    ],
+    "d1.csv",
+    {},
+  );
+  // Line 10 on time (clean), line 20 a week late (deviation).
+  await ingest(
+    rawAb({
+      po: "4500000006",
+      positions: [
+        { position: 10, date: "2026-07-25" },
+        { position: 20, date: "2026-08-08" },
+      ],
+    }),
+  );
+
+  const c = cardFor(await getMatching(), "4500000006");
+  assert.equal(c.lineCount, 2);
+  assert.equal(c.deviatingCount, 1);
+  assert.equal(c.status, "to_review", "worst line status wins");
+  assert.equal(c.queue, "decide");
+  assert.match(c.keyFindings ?? "", /1 of 2 lines/);
+});
+
+test("accepting a deviation confirms the PO and clears its queue", async () => {
   await runImport([line({ po_number: "4500000003", position: 10, requested_date: "2026-08-01" })], "d1.csv", {});
   await ingest(rawAb({ po: "4500000003", positions: [{ position: 10, date: "2026-08-08" }] }));
   await recordDecision({
@@ -128,40 +156,43 @@ test("accepting a deviation moves the line from to_review to confirmed (leaves I
     confirmedPrice: 10,
   });
 
-  const r = rowFor(await getMatching(), "4500000003", 10);
-  assert.equal(r.status, "confirmed");
-  assert.ok(!r.tabs.includes("inbox"));
+  const c = cardFor(await getMatching(), "4500000003");
+  assert.equal(c.status, "confirmed");
+  assert.equal(c.queue, null);
 });
 
-test("an AB whose PO isn't imported yet stays in the unmatched queue, then auto-rematches on import", async () => {
+test("an AB whose PO isn't imported yet is a 'waiting_import' card, then auto-rematches on import", async () => {
   // AB arrives first — its PO is not in SAP yet.
   await ingest(rawAb({ po: "4500000004", positions: [{ position: 10, date: "2026-08-08" }] }));
 
   let m = await getMatching();
-  assert.equal(m.unmatchedDocs.length, 1, "unmatched AB sits in the document queue");
-  assert.equal(m.unmatchedDocs[0].poNumber, "4500000004");
-  assert.ok(!m.rows.some((r) => r.poNumber === "4500000004"), "no spine line yet");
+  let c = cardFor(m, "4500000004");
+  assert.equal(c.status, "waiting_import", "unmatched AB shows as a normal card");
+  assert.equal(c.lineCount, 0, "no spine lines yet");
+  assert.ok(c.abId, "opens the AB drawer");
+  assert.equal(c.queue, null, "fresh unmatched AB needs nobody — next import resolves it");
 
   // The PO is imported — no human step; runImport re-matches the waiting AB.
   await runImport([line({ po_number: "4500000004", position: 10, requested_date: "2026-08-01" })], "d2.csv", {});
 
   m = await getMatching();
-  assert.equal(m.unmatchedDocs.length, 0, "the AB left the unmatched queue");
-  const r = rowFor(m, "4500000004", 10);
-  assert.equal(r.status, "to_review", "late confirmation folded onto the freshly-imported line");
-  assert.equal(r.confirmedDate, "2026-08-08");
+  assert.ok(!m.cards.some((x) => x.status === "waiting_import"), "the AB left the waiting queue");
+  c = cardFor(m, "4500000004");
+  assert.equal(c.status, "to_review", "late confirmation folded onto the freshly-imported line");
+  assert.equal(c.confirmedDate, "2026-08-08");
 });
 
-test("a new AB for an already-confirmed line supersedes it back to to_review", async () => {
+test("a new AB for an already-confirmed line supersedes it back to 'decide'", async () => {
   await runImport([line({ po_number: "4500000005", position: 10, requested_date: "2026-08-10" })], "d1.csv", {});
   // First AB: on time → clean → confirmed.
   await ingest(rawAb({ po: "4500000005", ab: "AB-1", positions: [{ position: 10, date: "2026-08-05" }] }));
-  assert.equal(rowFor(await getMatching(), "4500000005", 10).status, "confirmed");
+  assert.equal(cardFor(await getMatching(), "4500000005").status, "confirmed");
 
   // Second AB for the same line → must re-enter review (superseded), not silently overwrite.
   await ingest(rawAb({ po: "4500000005", ab: "AB-2", positions: [{ position: 10, date: "2026-08-20" }] }));
 
-  const r = rowFor(await getMatching(), "4500000005", 10);
-  assert.equal(r.status, "to_review");
-  assert.match(r.keyFindings ?? "", /Superseded/);
+  const c = cardFor(await getMatching(), "4500000005");
+  assert.equal(c.status, "to_review");
+  assert.equal(c.queue, "decide");
+  assert.match(c.keyFindings ?? "", /Superseded/);
 });

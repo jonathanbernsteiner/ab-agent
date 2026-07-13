@@ -2,51 +2,95 @@
 
 import { useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Search, Upload, FileWarning } from "lucide-react";
+import { Search, Upload } from "lucide-react";
 import { StatusPill } from "@/components/ui/panel";
 import Drawer, { type DrawerEntry } from "@/components/Drawer";
 import { formatEn } from "@/lib/dates";
-import type { MatchingData, MatchTab } from "@/lib/views";
+import type { MatchingData, MatchTab, MatchQueue, PoCard } from "@/lib/views";
 
 const TABS: { key: MatchTab; label: string }[] = [
   { key: "inbox", label: "Inbox" },
-  { key: "all", label: "All orders" },
-  { key: "done", label: "Done" },
+  { key: "orders", label: "All POs" },
 ];
+
+// Inbox groups, in work order: decide first (blocks the export), then chase,
+// then check.
+const QUEUES: { key: MatchQueue; title: string; hint: string }[] = [
+  { key: "decide", title: "Decide", hint: "deviation — accept or push back" },
+  { key: "chase", title: "Chase", hint: "no confirmation — remind the supplier" },
+  { key: "check", title: "Check", hint: "changed in SAP or stuck waiting for import" },
+];
+
+// Status filter on All POs. "done" is a group (confirmed + exported + closed) so
+// the old Done tab's deep links keep working.
+const STATUS_OPTIONS: { value: string; label: string }[] = [
+  { value: "", label: "All statuses" },
+  { value: "awaiting", label: "Awaiting" },
+  { value: "overdue", label: "Overdue" },
+  { value: "to_review", label: "To review" },
+  { value: "waiting_import", label: "Waiting for import" },
+  { value: "externally_changed", label: "Changed in SAP" },
+  { value: "confirmed", label: "Confirmed" },
+  { value: "exported", label: "Exported" },
+  { value: "archived", label: "Closed" },
+  { value: "done", label: "Done (confirmed + exported + closed)" },
+];
+
+const PAGE = 50;
+
+function matchesStatus(card: PoCard, status: string): boolean {
+  if (!status) return true;
+  if (status === "done") {
+    return card.status === "confirmed" || card.status === "exported" || card.status === "archived";
+  }
+  return card.status === status;
+}
 
 export default function MatchingClient({
   data,
   initialTab = "inbox",
+  initialStatus = "",
 }: {
   data: MatchingData;
   initialTab?: MatchTab;
+  initialStatus?: string;
 }) {
   const router = useRouter();
   const [tab, setTab] = useState<MatchTab>(initialTab);
   const [q, setQ] = useState("");
   const [supplier, setSupplier] = useState("");
+  const [status, setStatus] = useState(initialStatus);
+  const [shown, setShown] = useState(PAGE);
   const [entry, setEntry] = useState<DrawerEntry | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const suppliers = useMemo(
-    () => Array.from(new Set(data.rows.map((r) => r.supplier).filter(Boolean))) as string[],
-    [data.rows],
+    () => Array.from(new Set(data.cards.map((c) => c.supplier).filter(Boolean))) as string[],
+    [data.cards],
   );
 
-  const rows = data.rows.filter((r) => {
-    if (!r.tabs.includes(tab)) return false;
-    if (supplier && r.supplier !== supplier) return false;
+  // All POs: every card through search + supplier + status.
+  const orderCards = data.cards.filter((c) => {
+    if (supplier && c.supplier !== supplier) return false;
+    if (!matchesStatus(c, status)) return false;
     if (q) {
-      const hay = `${r.poNumber} ${r.article ?? ""} ${r.supplier ?? ""}`.toLowerCase();
+      const hay = `${c.poNumber} ${c.abNumber ?? ""} ${c.supplier ?? ""}`.toLowerCase();
       if (!hay.includes(q.toLowerCase())) return false;
     }
     return true;
   });
+  const visibleOrders = orderCards.slice(0, shown);
 
   function refresh() {
     router.refresh();
+  }
+
+  function open(card: PoCard) {
+    // waiting_import cards have no spine lines yet — open the AB document.
+    if (card.status === "waiting_import" && card.abId) setEntry({ type: "ab", id: card.abId });
+    else setEntry({ type: "po", id: card.poNumber });
   }
 
   async function upload(files: FileList | null) {
@@ -79,7 +123,7 @@ export default function MatchingClient({
         <div>
           <h2 style={{ fontSize: 22, fontWeight: 700, margin: 0 }}>Matching</h2>
           <p style={{ color: "#64748B", fontSize: 14, marginTop: 4 }}>
-            Every PO line and its confirmation in one place.
+            Every PO and its confirmation in one place.
             {data.digestCount > 0 && <> {data.digestCount} auto-confirmed today.</>}
           </p>
         </div>
@@ -121,100 +165,133 @@ export default function MatchingClient({
               marginBottom: -1,
             }}
           >
-            {t.label} <span style={{ color: "#94A3B8" }}>{data.counts[t.key]}</span>
+            {t.label} <span style={{ color: "#94A3B8" }}>{t.key === "inbox" ? data.counts.inbox : data.counts.all}</span>
           </button>
         ))}
       </div>
 
-      {/* Unmatched documents — an AB whose PO isn't in SAP yet. Auto-rematches on
-          the next import; shown so it isn't invisible in the meantime. */}
-      {tab === "inbox" && data.unmatchedDocs.length > 0 && (
-        <div style={{ marginTop: 14 }}>
-          <div style={{ fontSize: 12, fontWeight: 700, color: "#94A3B8", marginBottom: 6, display: "flex", alignItems: "center", gap: 6 }}>
-            <FileWarning size={13} /> Waiting for their PO ({data.unmatchedDocs.length}) — auto-matches on next import
+      {tab === "inbox" ? (
+        <div style={{ marginTop: 6 }}>
+          {QUEUES.map((queue) => {
+            const cards = data.cards.filter((c) => c.queue === queue.key);
+            if (cards.length === 0) return null;
+            return (
+              <div key={queue.key} style={{ marginTop: 18 }}>
+                <div style={{ fontSize: 12, fontWeight: 700, color: "#94A3B8", textTransform: "uppercase", letterSpacing: 0.6 }}>
+                  {queue.title} ({cards.length})
+                  <span style={{ fontWeight: 500, textTransform: "none", letterSpacing: 0, marginLeft: 8 }}>— {queue.hint}</span>
+                </div>
+                <CardTable cards={cards} onOpen={open} style={{ marginTop: 8 }} />
+              </div>
+            );
+          })}
+          {data.counts.inbox === 0 && (
+            <div style={{ padding: 48, textAlign: "center", color: "#94A3B8", fontSize: 14 }}>
+              All clear — nothing needs you.
+            </div>
+          )}
+        </div>
+      ) : (
+        <>
+          {/* Toolbar (All POs only — the Inbox is short by definition) */}
+          <div style={{ display: "flex", gap: 10, margin: "14px 0", flexWrap: "wrap" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, border: "1px solid #E2E8F0", borderRadius: 8, padding: "6px 10px", background: "#fff", flex: 1, minWidth: 220 }}>
+              <Search size={14} style={{ color: "#94A3B8" }} />
+              <input
+                value={q}
+                onChange={(e) => { setQ(e.target.value); setShown(PAGE); }}
+                placeholder="Search PO, confirmation, supplier…"
+                style={{ border: "none", outline: "none", fontSize: 13.5, flex: 1, background: "transparent" }}
+              />
+            </div>
+            <select value={status} onChange={(e) => { setStatus(e.target.value); setShown(PAGE); }} style={select}>
+              {STATUS_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+            <select value={supplier} onChange={(e) => { setSupplier(e.target.value); setShown(PAGE); }} style={select}>
+              <option value="">All suppliers</option>
+              {suppliers.map((s) => <option key={s} value={s}>{s}</option>)}
+            </select>
           </div>
-          <div style={{ border: "1px solid #E2E8F0", borderRadius: 8, overflow: "hidden" }}>
-            {data.unmatchedDocs.map((d) => (
-              <div
-                key={d.abId}
-                onClick={() => setEntry({ type: "ab", id: d.abId })}
-                style={{ display: "flex", gap: 12, padding: "10px 12px", borderTop: "1px solid #EEF1F6", cursor: "pointer", fontSize: 13.5 }}
+
+          <CardTable cards={visibleOrders} onOpen={open} />
+          {orderCards.length === 0 && (
+            <div style={{ padding: 48, textAlign: "center", color: "#94A3B8", fontSize: 14 }}>No POs.</div>
+          )}
+          {orderCards.length > shown && (
+            <div style={{ textAlign: "center", marginTop: 14 }}>
+              <button
+                onClick={() => setShown((n) => n + PAGE)}
+                style={{ border: "1px solid #E2E8F0", background: "#fff", borderRadius: 8, padding: "8px 16px", fontSize: 13.5, fontWeight: 600, color: "#0F172A", cursor: "pointer" }}
+              >
+                Show more ({orderCards.length - shown} remaining)
+              </button>
+            </div>
+          )}
+        </>
+      )}
+
+      <Drawer entry={entry} onClose={() => setEntry(null)} onChanged={refresh} onNavigate={(e) => setEntry(e)} />
+    </div>
+  );
+}
+
+// One row per PO. Line detail (parts, quantities, prices) lives in the drawer.
+function CardTable({
+  cards,
+  onOpen,
+  style,
+}: {
+  cards: PoCard[];
+  onOpen: (c: PoCard) => void;
+  style?: React.CSSProperties;
+}) {
+  if (cards.length === 0) return null;
+  return (
+    <div style={{ overflowX: "auto", ...style }}>
+      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13.5 }}>
+        <thead>
+          <tr style={{ textAlign: "left", color: "#94A3B8", fontSize: 12 }}>
+            <th style={th}>PO</th>
+            <th style={th}>Supplier</th>
+            <th style={{ ...th, textAlign: "right" }}>Lines</th>
+            <th style={th}>Requested</th>
+            <th style={th}>Confirmed</th>
+            <th style={th}>Status</th>
+            <th style={th}>Key findings</th>
+          </tr>
+        </thead>
+        <tbody>
+          {cards.map((c) => {
+            const alert = c.queue !== null;
+            return (
+              <tr
+                key={`${c.poNumber}-${c.abId ?? "po"}`}
+                onClick={() => onOpen(c)}
+                style={{ borderTop: "1px solid #EEF1F6", cursor: "pointer" }}
                 onMouseEnter={(e) => (e.currentTarget.style.background = "#F8FAFC")}
                 onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
               >
-                <span style={{ fontWeight: 600 }}>{d.abNumber ?? "Confirmation"}</span>
-                <span style={{ color: "#64748B" }}>PO {d.poNumber ?? "?"} — not in current SAP list</span>
-                <span style={{ marginLeft: "auto", color: "#94A3B8" }}>{d.supplier ?? ""}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Toolbar */}
-      <div style={{ display: "flex", gap: 10, margin: "14px 0", flexWrap: "wrap" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 8, border: "1px solid #E2E8F0", borderRadius: 8, padding: "6px 10px", background: "#fff", flex: 1, minWidth: 220 }}>
-          <Search size={14} style={{ color: "#94A3B8" }} />
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search PO, part, supplier…" style={{ border: "none", outline: "none", fontSize: 13.5, flex: 1, background: "transparent" }} />
-        </div>
-        <select value={supplier} onChange={(e) => setSupplier(e.target.value)} style={select}>
-          <option value="">All suppliers</option>
-          {suppliers.map((s) => <option key={s} value={s}>{s}</option>)}
-        </select>
-      </div>
-
-      {/* Table */}
-      <div style={{ overflowX: "auto" }}>
-        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13.5 }}>
-          <thead>
-            <tr style={{ textAlign: "left", color: "#94A3B8", fontSize: 12 }}>
-              <th style={th}>PO / Item</th>
-              <th style={th}>Supplier</th>
-              <th style={th}>Part</th>
-              <th style={{ ...th, textAlign: "right" }}>Qty</th>
-              <th style={th}>Requested</th>
-              <th style={th}>Confirmed</th>
-              <th style={th}>Status</th>
-              <th style={th}>Key findings</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((r) => {
-              const alert = r.status === "to_review" || r.status === "overdue" || r.status === "externally_changed";
-              const qty = r.confirmedQty != null && r.confirmedQty !== r.orderedQty
-                ? `${r.confirmedQty} / ${r.orderedQty ?? "—"}`
-                : (r.orderedQty ?? "—");
-              return (
-                <tr
-                  key={`${r.poNumber}-${r.position}`}
-                  onClick={() => setEntry({ type: "po", id: r.poNumber })}
-                  style={{ borderTop: "1px solid #EEF1F6", cursor: "pointer" }}
-                  onMouseEnter={(e) => (e.currentTarget.style.background = "#F8FAFC")}
-                  onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
-                >
-                  <td style={{ ...td, fontWeight: 600 }}>
-                    {r.poNumber}<span style={{ color: "#94A3B8", fontWeight: 400 }}> · {r.position}</span>
-                  </td>
-                  <td style={td}>{r.supplier ?? "—"}</td>
-                  <td style={td}>{r.article ?? "—"}</td>
-                  <td style={{ ...td, textAlign: "right" }}>{qty}</td>
-                  <td style={td}>{formatEn(r.requestedDate)}</td>
-                  <td style={td}>{formatEn(r.confirmedDate)}</td>
-                  <td style={td}><StatusPill status={r.status} /></td>
-                  <td style={{ ...td, color: alert ? "#0F172A" : "#64748B" }}>{r.keyFindings}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-        {rows.length === 0 && (
-          <div style={{ padding: 48, textAlign: "center", color: "#94A3B8", fontSize: 14 }}>
-            {tab === "inbox" ? "All clear — nothing needs you." : "No orders."}
-          </div>
-        )}
-      </div>
-
-      <Drawer entry={entry} onClose={() => setEntry(null)} onChanged={refresh} onNavigate={(e) => setEntry(e)} />
+                <td style={{ ...td, fontWeight: 600 }}>
+                  {c.poNumber}
+                  {c.abNumber && <span style={{ color: "#94A3B8", fontWeight: 400 }}> · {c.abNumber}</span>}
+                </td>
+                <td style={td}>{c.supplier ?? "—"}</td>
+                <td style={{ ...td, textAlign: "right" }}>
+                  {c.lineCount > 0
+                    ? c.deviatingCount > 0
+                      ? `${c.deviatingCount} / ${c.lineCount}`
+                      : c.lineCount
+                    : "—"}
+                </td>
+                <td style={td}>{formatEn(c.requestedDate)}</td>
+                <td style={td}>{formatEn(c.confirmedDate)}</td>
+                <td style={td}><StatusPill status={c.status} /></td>
+                <td style={{ ...td, color: alert ? "#0F172A" : "#64748B" }}>{c.keyFindings}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
     </div>
   );
 }
