@@ -1,11 +1,19 @@
 import "server-only";
-import type { MailProvider, MailProviderId } from "./types";
+import { config } from "@/lib/config";
+import {
+  fetchGmailMessage,
+  freshAccessToken,
+  getGmailProfile,
+  listHistoryMessageIds,
+  listRecentMessageIds,
+  normalizeGmailMessage,
+} from "./google";
+import { updateAccountTokens } from "./store";
+import type { MailAccount, MailMessage, MailProvider, MailProviderId, PollResult } from "./types";
 
-// Provider registry. This is the OAuth seam: today only stubs exist, so the loop
-// has nothing to fetch and the UI shows the providers as "on the roadmap". To
-// connect a real mailbox later you implement listNewMessages() for one entry
-// (Gmail history.list / Microsoft Graph delta) and flip `connectable` to true —
-// nothing downstream of the provider changes.
+// Provider registry. Gmail is live (OAuth via /api/mail/connect/google, fetch
+// via users.history.list); Microsoft is still a stub. Providers only differ in
+// how they FETCH — triage/ingest/audit downstream is source-agnostic.
 
 const NOT_CONNECTED = (label: string) =>
   new Error(
@@ -13,15 +21,60 @@ const NOT_CONNECTED = (label: string) =>
       `history/delta fetch) and set connectable=true in src/lib/mail/providers.ts.`,
   );
 
-// Gmail: OAuth via Google Cloud (restricted gmail.readonly scope → security
-// review), then users.history.list against the account cursor (historyId).
+// First sync after connect (cursor is null) and expired-history recovery scan
+// the recent past instead of a history delta. Triage keeps the cost sane: the
+// free prefilter rejects most of a week's mail before the cheap classifier runs.
+const BACKFILL_QUERY = "newer_than:7d";
+const BACKFILL_MAX = 50;
+// Safety valve per poll: history bursts beyond this are deferred — the cursor is
+// NOT advanced, so the next poll re-lists and the loop's wasMessageSeen() skips
+// what's already done.
+const MAX_MESSAGES_PER_POLL = 100;
+
+async function fetchAndNormalize(token: string, ids: string[]): Promise<MailMessage[]> {
+  const messages: MailMessage[] = [];
+  for (const id of ids) {
+    const raw = await fetchGmailMessage(token, id);
+    const normalized = await normalizeGmailMessage(token, raw);
+    if (normalized) messages.push(normalized); // null = own sent mail / draft / spam
+  }
+  return messages;
+}
+
+async function gmailListNewMessages(account: MailAccount): Promise<PollResult> {
+  const token = await freshAccessToken(account, (t) =>
+    updateAccountTokens(account.id, t.accessToken, t.expiresAt),
+  );
+
+  // Delta path: everything since the stored historyId.
+  if (account.cursor) {
+    const delta = await listHistoryMessageIds(token, account.cursor);
+    if (!delta.expired) {
+      const capped = delta.ids.length > MAX_MESSAGES_PER_POLL;
+      const ids = capped ? delta.ids.slice(0, MAX_MESSAGES_PER_POLL) : delta.ids;
+      const messages = await fetchAndNormalize(token, ids);
+      return { messages, cursor: capped ? account.cursor : (delta.historyId ?? account.cursor) };
+    }
+    // Gmail dropped history that far back (cursor too old) → recency rescan below.
+  }
+
+  // First sync / expired cursor: pin the cursor to "now" first (a message that
+  // lands mid-scan is covered by the next delta), then backfill recent mail.
+  const profile = await getGmailProfile(token);
+  const ids = await listRecentMessageIds(token, BACKFILL_QUERY, BACKFILL_MAX);
+  const messages = await fetchAndNormalize(token, ids.reverse()); // oldest first
+  return { messages, cursor: profile.historyId };
+}
+
 const gmail: MailProvider = {
   id: "gmail",
   label: "Gmail",
-  connectable: false,
-  async listNewMessages() {
-    throw NOT_CONNECTED("Gmail");
+  // Connectable once the Google OAuth client is configured; without env vars the
+  // UI honestly shows "not configured" instead of a dead Connect button.
+  get connectable() {
+    return config.google.isConfigured();
   },
+  listNewMessages: gmailListNewMessages,
 };
 
 // Microsoft 365 / Outlook: OAuth via Entra, then a Graph delta query on the

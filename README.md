@@ -235,10 +235,9 @@ address (`companies.intake_email`). Two endpoints stay outside the session:
 
 ## Mailbox integration (auto-triage)
 
-Beyond the forward-to-intake webhook, AB Agent can read a connected mailbox and
-triage **every** incoming message. The one piece not built is the OAuth
-connection to a provider — everything else is in place behind a clean seam
-(`src/lib/mail/`):
+Beyond the forward-to-intake webhook, AB Agent reads a connected **Gmail** mailbox
+and triages **every** incoming message; pushback/chaser drafts send as real
+emails from the same mailbox (`src/lib/mail/`):
 
 - **Two ingestion modes, one processor** (`mail/process.ts`). `forwarded` (the
   `/api/inbound` webhook — a human chose it) ingests + logs. `scanned` (a
@@ -253,16 +252,34 @@ connection to a provider — everything else is in place behind a clean seam
   decision (processed / skipped-by-prefilter / skipped-by-classifier / error) and
   the reason — a missed AB in a watched mailbox is on us, so skips are visible in
   **Settings → Integrations**.
-- **The OAuth seam** (`mail/providers.ts`). Implement `listNewMessages()` for the
-  `gmail` / `microsoft` stub and flip `connectable = true`; nothing downstream
-  changes. Both poll and push routes fail closed unless `MAIL_POLL_SECRET` is set.
+- **Gmail is live** (`mail/google.ts`, `mail/providers.ts`). OAuth connect at
+  **Settings → Integrations → Connect** (`/api/mail/connect/google` →
+  Google consent → `/callback` stores tokens in `mail_accounts` and kicks off a
+  7-day backfill scan). Polling uses `users.history.list` against the stored
+  `historyId` cursor, with a recency-scan fallback when the cursor expires.
+  Access tokens auto-refresh; a revoked grant flips the account to `error` with
+  a Reconnect button. Setup: Google Cloud project → enable **Gmail API** →
+  OAuth client (Web) with `<origin>/api/mail/connect/google/callback` as
+  redirect URI → set `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`. Scopes:
+  `gmail.readonly` + `gmail.send` (restricted — Testing-mode consent screen with
+  test users is enough until a public launch).
+- **Outbound send** (`mail/send.ts`, `POST /api/mail/send`). The drawer's
+  pushback/chaser composer sends via `users.messages.send`; when the AB arrived
+  through the scanned mailbox the reply threads onto the supplier's original
+  email (`threadId` + `In-Reply-To` from `abs.source_meta`). Copy / mailto stay
+  as fallbacks when no mailbox is connected.
+- **Microsoft is still a stub** (`mail/providers.ts`). Implement its
+  `listNewMessages()` (Graph delta) the same way; nothing downstream changes.
+  Poll and push routes fail closed unless `MAIL_POLL_SECRET` is set.
 
 Migration: `supabase/migrations/0005_mail_integration.sql` (`mail_accounts`,
-`mail_events`). Inert until a mailbox is connected.
+`mail_events`). Offline tests: `tests/mail-gmail.test.ts` (MIME, normalization,
+history/backfill poll paths, send) via the `__setTestGoogleFetch` seam.
 
 ## Out of scope (v1 — roadmap)
 
-- Auto-sending emails (drafts are copy / open-in-mail only)
+- Real-time Gmail push (Pub/Sub → `/api/mail/push`) — the 10-min poll cron
+  covers ingestion today; Pub/Sub needs a GCP topic + domain verification
 - Direct SAP API integration (read or write) — CSV in / CSV out for now
 - Email-based teammate invites (owners set a temporary password for now)
 - Supplier analytics profiles (the retained history is the raw material for these)

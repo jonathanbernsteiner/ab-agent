@@ -67,7 +67,7 @@ export class FakeSupabase {
   }
 }
 
-type Op = "select" | "insert" | "upsert" | "update";
+type Op = "select" | "insert" | "upsert" | "update" | "delete";
 
 class FakeQuery implements PromiseLike<{ data: unknown; error: unknown }> {
   private op: Op = "select";
@@ -96,6 +96,10 @@ class FakeQuery implements PromiseLike<{ data: unknown; error: unknown }> {
   update(payload: Row): this {
     this.op = "update";
     this.payload = payload;
+    return this;
+  }
+  delete(): this {
+    this.op = "delete";
     return this;
   }
   select(_cols?: string): this {
@@ -178,6 +182,15 @@ class FakeQuery implements PromiseLike<{ data: unknown; error: unknown }> {
       }
       if (!this.returning) return { data: null, error: null };
       return { data: this.wantSingle ? out[0] ?? null : out, error: null };
+    }
+
+    if (this.op === "delete") {
+      const removed = rows.filter((r) => this.matches(r));
+      const kept = rows.filter((r) => !this.matches(r));
+      rows.length = 0;
+      rows.push(...kept);
+      if (!this.returning) return { data: null, error: null };
+      return { data: this.wantSingle ? removed[0] ?? null : removed, error: null };
     }
 
     if (this.op === "update") {

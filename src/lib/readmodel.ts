@@ -313,7 +313,7 @@ export async function getRecentActivity(limit = 12): Promise<ActivityItem[]> {
     .order("created_at", { ascending: false })
     .limit(limit);
   for (const d of decs ?? []) {
-    const verb = d.kind === "accept" ? "Accepted" : d.kind === "escalate" ? "Escalated" : "Pushback drafted";
+    const verb = d.kind === "accept" ? "Accepted" : d.kind === "escalate" ? "Escalated" : "Pushback sent";
     items.push({
       at: d.created_at as string,
       kind: "decision",

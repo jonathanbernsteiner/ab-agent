@@ -34,6 +34,19 @@ export const config = {
     serviceRoleKey: () => required("SUPABASE_SERVICE_ROLE_KEY"),
     bucket: () => process.env.SUPABASE_STORAGE_BUCKET || "ab-documents",
   },
+  // Google OAuth client for the Gmail mailbox integration (Settings →
+  // Integrations → Connect). Created in Google Cloud Console; both unset simply
+  // means Gmail shows as not connectable — nothing fails.
+  google: {
+    clientId: () => required("GOOGLE_CLIENT_ID"),
+    clientSecret: () => required("GOOGLE_CLIENT_SECRET"),
+    isConfigured: () =>
+      !!process.env.GOOGLE_CLIENT_ID && !!process.env.GOOGLE_CLIENT_SECRET,
+  },
+  // Canonical external URL for OAuth redirects. Unset → derived per-request from
+  // forwarded headers (works on Vercel and localhost); set it only if the app
+  // sits behind a proxy that doesn't forward host/proto.
+  appUrl: () => process.env.APP_URL || "",
   inboundSecret: () => process.env.INBOUND_WEBHOOK_SECRET || "",
   // Guards the mailbox poll cron (/api/mail/poll), same fail-closed posture as
   // the inbound webhook: no secret set → the endpoint refuses to run.

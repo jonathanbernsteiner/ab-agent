@@ -88,6 +88,86 @@ export async function getAccountById(id: string): Promise<MailAccount | null> {
   return data && data.length ? toAccount(data[0] as AccountRow) : null;
 }
 
+// The first connected mailbox that can SEND for the current company. Gmail-only
+// today; when Outlook lands this grows a provider dispatch.
+export async function getSendingAccount(): Promise<MailAccount | null> {
+  const accounts = await getConnectedAccounts();
+  return accounts.find((a) => a.provider === "gmail") ?? null;
+}
+
+// Create-or-refresh the row for a just-completed OAuth connect. Keyed on
+// (company, provider, email) so reconnecting the same mailbox updates tokens in
+// place instead of duplicating the account.
+export interface ConnectAccountArgs {
+  provider: MailProviderId;
+  externalEmail: string;
+  accessToken: string;
+  refreshToken: string | null;
+  tokenExpiresAt: string;
+  cursor: string | null; // provider position at connect time (Gmail historyId)
+}
+
+export async function upsertConnectedAccount(args: ConnectAccountArgs): Promise<void> {
+  const sb = getSupabase();
+  const { error } = await sb.from("mail_accounts").upsert(
+    {
+      company_id: getCompanyId(),
+      provider: args.provider,
+      external_email: args.externalEmail,
+      status: "connected",
+      access_token: args.accessToken,
+      // A reconnect may come back without a refresh token if Google skipped the
+      // consent screen; keep whatever we get (null overwrites are acceptable —
+      // prompt=consent makes this rare).
+      refresh_token: args.refreshToken,
+      token_expires_at: args.tokenExpiresAt,
+      cursor: args.cursor,
+      last_error: null,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: "company_id,provider,external_email" },
+  );
+  if (error) throw new Error(`Could not save the mailbox connection: ${error.message}`);
+}
+
+// Persist a refreshed access token (refresh_token stays untouched).
+export async function updateAccountTokens(
+  accountId: string,
+  accessToken: string,
+  tokenExpiresAt: string,
+): Promise<void> {
+  const sb = getSupabase();
+  await sb
+    .from("mail_accounts")
+    .update({
+      access_token: accessToken,
+      token_expires_at: tokenExpiresAt,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", accountId)
+    .eq("company_id", getCompanyId());
+}
+
+// Disconnect: drop the tokens, keep the row (and its audit history).
+export async function disconnectAccount(accountId: string): Promise<MailAccount | null> {
+  const sb = getSupabase();
+  const account = (await getMailAccounts()).find((a) => a.id === accountId) ?? null;
+  if (!account) return null;
+  await sb
+    .from("mail_accounts")
+    .update({
+      status: "disconnected",
+      access_token: null,
+      refresh_token: null,
+      token_expires_at: null,
+      cursor: null,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", accountId)
+    .eq("company_id", getCompanyId());
+  return account;
+}
+
 // Persist the provider sync cursor + poll timestamp after a successful poll.
 export async function advanceCursor(
   accountId: string,
@@ -118,6 +198,29 @@ export async function recordAccountError(accountId: string, message: string): Pr
     })
     .eq("id", accountId)
     .eq("company_id", getCompanyId());
+}
+
+// Threading handles for replying to the email that delivered an AB. Present only
+// when the AB came in through a scanned Gmail mailbox (process.ts stores them on
+// source_meta); a forwarded/uploaded AB sends as a fresh email instead.
+export interface AbReplyMeta {
+  threadId: string | null;
+  rfcMessageId: string | null;
+}
+
+export async function getAbReplyMeta(abId: string): Promise<AbReplyMeta> {
+  const sb = getSupabase();
+  const { data } = await sb
+    .from("abs")
+    .select("source_meta")
+    .eq("company_id", getCompanyId())
+    .eq("id", abId)
+    .limit(1);
+  const meta = (data?.[0]?.source_meta ?? {}) as Record<string, unknown>;
+  return {
+    threadId: typeof meta.threadId === "string" ? meta.threadId : null,
+    rfcMessageId: typeof meta.rfcMessageId === "string" ? meta.rfcMessageId : null,
+  };
 }
 
 // ── Events (audit log + idempotency) ────────────────────────────────────────

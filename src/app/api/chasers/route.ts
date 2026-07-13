@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { upsertChaser } from "@/lib/store";
+import { markChaserSent, upsertChaser } from "@/lib/store";
+import { learnContact } from "@/lib/contacts";
 import { addBusinessDays, todayIso } from "@/lib/dates";
 import { sessionCompanyId } from "@/lib/auth/guard";
 import { runWithCompany } from "@/lib/tenant";
@@ -7,13 +8,18 @@ import { runWithCompany } from "@/lib/tenant";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-// Overdue chaser actions: snooze N days, mark resolved, or bump to level 2.
+// Overdue chaser actions: snooze N days, mark resolved, bump to level 2, or
+// mark sent (copy/mail-client path) — which snoozes for the follow-up window
+// and escalates, so an unanswered PO resurfaces as a level-2 reminder.
 interface Body {
   poNumber?: string;
   position?: number | null;
-  action?: "snooze" | "resolve" | "escalate";
+  action?: "snooze" | "resolve" | "escalate" | "sent";
   days?: number;
   until?: string; // custom snooze date (ISO yyyy-mm-dd)
+  level?: 1 | 2; // for "sent": which reminder level went out
+  to?: string; // for "sent": remember the address as a supplier contact
+  supplier?: string | null;
 }
 
 export async function POST(req: Request) {
@@ -50,6 +56,11 @@ export async function POST(req: Request) {
         status: "resolved",
         action: "marked_resolved",
       });
+    } else if (body.action === "sent") {
+      await markChaserSent(body.poNumber, body.level === 2 ? 2 : 1);
+      if (body.to && body.supplier) {
+        await learnContact({ supplier: body.supplier, email: body.to, source: "outbound" });
+      }
     } else if (body.action === "escalate") {
       await upsertChaser({
         poNumber: body.poNumber,

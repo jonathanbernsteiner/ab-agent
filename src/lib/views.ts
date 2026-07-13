@@ -3,6 +3,9 @@ import { getSupabase, signedDocumentUrl } from "@/lib/supabase";
 import { getCompanyId } from "@/lib/tenant";
 import { todayIso, formatEn } from "@/lib/dates";
 import { getAcceptedKeys } from "@/lib/store";
+import { getDefaultContact } from "@/lib/contacts";
+import { getDeadlines } from "@/lib/settings";
+import { getSendingAccount } from "@/lib/mail/store";
 import { getAwaiting, getDigest } from "@/lib/readmodel";
 import { findingLabelEn } from "@/lib/findings";
 import { needsHuman } from "@/lib/types";
@@ -222,13 +225,20 @@ export interface DrawerData {
     snoozed: boolean;
     snoozeUntil: string | null;
     chaser: { subject: string; body: string };
+    // Business days a sent chaser hides the PO before it resurfaces escalated.
+    followUpDays: number;
   } | null;
   originalUrl: string | null;
   extraction: unknown;
   timeline: TimelineEvent[];
   crossLink: { abId: string | null; poNumber: string | null };
-  supplierEmail: string | null; // sender of the AB email, if it came by email
+  // Sender of the AB email if it came by email, else the supplier's saved
+  // default contact — prefills the chaser/pushback To: field.
+  supplierEmail: string | null;
   signature: { name: string | null; company: string | null };
+  // True when a connected Gmail mailbox can send — the composer then offers a
+  // real Send button next to copy/mailto.
+  canSendEmail: boolean;
 }
 
 export async function getDrawer(
@@ -260,14 +270,34 @@ export async function getDrawer(
     abId = abList && abList.length ? (abList[0].id as string) : null;
   }
 
-  // Fetch the accepted-decisions set, the AB bundle, and the timeline all at
-  // once — none depends on the others once abId/poNumber are known.
-  const [accepted, abBundle, timeline] = await Promise.all([
+  // Fetch the accepted-decisions set, the AB bundle, the timeline and the PO
+  // spine supplier all at once — none depends on the others once abId/poNumber
+  // are known. The pos lookup covers overdue POs, which have no AB row to name
+  // the supplier.
+  const [accepted, abBundle, timeline, sendingAccount, posSupplierRes] = await Promise.all([
     getAcceptedKeys(),
     loadAbBundle(sb, cid, abId),
     poNumber ? buildTimeline(poNumber) : Promise.resolve([] as TimelineEvent[]),
+    getSendingAccount(),
+    poNumber
+      ? sb.from("pos").select("supplier").eq("company_id", cid).eq("po_number", poNumber).limit(1)
+      : Promise.resolve({ data: null }),
   ]);
   const { abRow, extraction, match, originalUrl } = abBundle;
+  const posSupplier =
+    ((posSupplierRes.data as { supplier?: string | null }[] | null)?.[0]?.supplier as
+      | string
+      | null
+      | undefined) ?? null;
+  const supplier = (abRow?.supplier as string | null) ?? posSupplier;
+
+  // Who to email: the sender of the AB email if it came by email, else the
+  // supplier's saved default contact (Settings → Contacts / auto-learned).
+  const abSenderEmail =
+    abRow?.source === "email"
+      ? extractEmail((abRow?.source_meta as { from?: string } | null)?.from)
+      : null;
+  const supplierEmail = abSenderEmail ?? (await getDefaultContact(supplier))?.email ?? null;
 
   const lineItems: DrawerLineItem[] = (match?.positions ?? []).map((p) => {
     const resolved = p.bucket === "match" || accepted.has(`${poNumber}|${p.position}`) || accepted.has(`${poNumber}|*`);
@@ -294,7 +324,7 @@ export async function getDrawer(
   else if (match?.overall_bucket === "no_po" || (abRow && abRow.doc_kind !== "ab")) context = "no_po";
 
   if (poNumber && !abId) {
-    const awaiting = await getAwaiting(signature);
+    const [awaiting, deadlines] = await Promise.all([getAwaiting(signature), getDeadlines()]);
     const card = awaiting.overdue.find((o) => o.poNumber === poNumber);
     if (card) {
       context = "overdue";
@@ -304,6 +334,7 @@ export async function getDrawer(
         snoozed: card.snoozed,
         snoozeUntil: card.snoozeUntil,
         chaser: card.chaser,
+        followUpDays: Math.max(1, deadlines.level2_days),
       };
     }
   }
@@ -323,7 +354,7 @@ export async function getDrawer(
     entryType: entry.type,
     poNumber,
     abId,
-    supplier: (abRow?.supplier as string) ?? null,
+    supplier,
     abNumber: (abRow?.ab_number as string) ?? null,
     status,
     context,
@@ -335,11 +366,9 @@ export async function getDrawer(
     extraction,
     timeline,
     crossLink: { abId, poNumber },
-    supplierEmail:
-      abRow?.source === "email"
-        ? extractEmail((abRow?.source_meta as { from?: string } | null)?.from)
-        : null,
+    supplierEmail,
     signature,
+    canSendEmail: !!sendingAccount,
   };
 }
 
@@ -410,7 +439,7 @@ async function buildTimeline(poNumber: string): Promise<TimelineEvent[]> {
   }
 
   for (const d of decRes.data ?? []) {
-    const verb = d.kind === "accept" ? "Accepted" : d.kind === "escalate" ? "Escalated" : "Pushback drafted";
+    const verb = d.kind === "accept" ? "Accepted" : d.kind === "escalate" ? "Escalated" : "Pushback sent to supplier";
     events.push({
       at: d.created_at as string,
       kind: "decision",
@@ -441,6 +470,8 @@ async function buildTimeline(poNumber: string): Promise<TimelineEvent[]> {
 }
 
 function chaserLabel(action: string): string {
+  if (action === "sent_level_1") return "Reminder sent (level 1)";
+  if (action === "sent_level_2") return "Reminder sent (level 2, with deadline)";
   if (action.startsWith("snooze")) return `Snoozed`;
   if (action === "marked_resolved") return "Marked resolved";
   if (action === "escalated_level2") return "Escalated to level 2";

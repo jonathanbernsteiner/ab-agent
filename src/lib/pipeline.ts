@@ -13,6 +13,7 @@ import {
   persistAb,
   recomputePo,
 } from "@/lib/store";
+import { displayNameOf, emailAddressOf, learnContact } from "@/lib/contacts";
 import type { MatchResult } from "@/lib/types";
 
 export interface IngestInput {
@@ -143,7 +144,19 @@ export async function ingestDocument(input: IngestInput): Promise<IngestResult> 
     throw err;
   }
 
-  // 6) A reply/AB that resolves an overdue PO closes its chaser automatically
+  // 6) A confirmation that arrived by email tells us who to write at this
+  //    supplier — remember the sender so chasers/pushbacks have an address.
+  if (isAb && input.source === "email" && extraction.supplier) {
+    const from = (input.sourceMeta as { from?: string } | undefined)?.from;
+    await learnContact({
+      supplier: extraction.supplier,
+      email: emailAddressOf(from),
+      name: displayNameOf(from),
+      source: "inbound",
+    });
+  }
+
+  // 7) A reply/AB that resolves an overdue PO closes its chaser automatically
   //    and folds its confirmations onto the spine (status + promoted fields).
   if (isAb && extraction.po_number && bucket !== "no_po") {
     await closeChasersForPo(extraction.po_number);

@@ -11,6 +11,7 @@ import {
 } from "@/lib/auth/team";
 import { runWithCompany } from "@/lib/tenant";
 import { saveDeadlines } from "@/lib/settings";
+import { addContact, deleteContact, setDefaultContact } from "@/lib/contacts";
 
 export interface ActionResult {
   ok?: boolean;
@@ -66,6 +67,37 @@ export async function removeMemberAction(_p: ActionResult, form: FormData): Prom
   if (userId === session.userId) return { error: "Du kannst dich nicht selbst entfernen." };
   const res = await removeMember(session.company.id, userId);
   if (res.error) return { error: res.error };
+  revalidatePath("/settings");
+  return { ok: true };
+}
+
+// ── Supplier contacts (any member may edit — operational data, not admin) ────
+
+export async function addContactAction(_p: ActionResult, form: FormData): Promise<ActionResult> {
+  const session = await getSession();
+  if (!session) return { error: "Nicht angemeldet." };
+  const supplier = String(form.get("supplier") ?? "").trim();
+  const email = String(form.get("email") ?? "").trim();
+  if (!supplier || !email.includes("@")) return { error: "Lieferant und gültige E-Mail erforderlich." };
+  await runWithCompany(session.company.id, () =>
+    addContact({ supplier, email, name: String(form.get("name") ?? "").trim() || null }),
+  );
+  revalidatePath("/settings");
+  return { ok: true };
+}
+
+export async function deleteContactAction(_p: ActionResult, form: FormData): Promise<ActionResult> {
+  const session = await getSession();
+  if (!session) return { error: "Nicht angemeldet." };
+  await runWithCompany(session.company.id, () => deleteContact(String(form.get("id") ?? "")));
+  revalidatePath("/settings");
+  return { ok: true };
+}
+
+export async function setDefaultContactAction(_p: ActionResult, form: FormData): Promise<ActionResult> {
+  const session = await getSession();
+  if (!session) return { error: "Nicht angemeldet." };
+  await runWithCompany(session.company.id, () => setDefaultContact(String(form.get("id") ?? "")));
   revalidatePath("/settings");
   return { ok: true };
 }

@@ -22,6 +22,11 @@ export interface MailMessage {
   text: string | null; // plain-text body (HTML already stripped)
   attachments: MailAttachment[];
   receivedAt?: string | null; // ISO, if the provider gives one
+  // Threading handles, when the provider has them (Gmail does): the provider's
+  // conversation id and the RFC 2822 Message-ID header. Stored on the AB's
+  // source_meta so an outbound reply can thread onto the original email.
+  threadId?: string | null;
+  rfcMessageId?: string | null;
 }
 
 export type MailProviderId = "gmail" | "microsoft" | "manual";

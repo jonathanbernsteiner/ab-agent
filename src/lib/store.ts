@@ -1,7 +1,8 @@
 import "server-only";
 import { getSupabase } from "@/lib/supabase";
 import { getCompanyId } from "@/lib/tenant";
-import { todayIso } from "@/lib/dates";
+import { addBusinessDays, todayIso } from "@/lib/dates";
+import { getDeadlines } from "@/lib/settings";
 import { findingsSummaryEn } from "@/lib/findings";
 import { matchAb } from "@/lib/matching";
 import { extractionFromRaw } from "@/lib/extraction/extract";
@@ -692,6 +693,23 @@ export async function upsertChaser(args: {
       history: [historyEntry],
     });
   }
+}
+
+// A chaser was sent (via the connected mailbox or marked sent by hand): log it,
+// hide the PO for the follow-up window, and escalate — when it resurfaces
+// unanswered it's a level-2 (firm) reminder. An AB arriving meanwhile resolves
+// the chaser via closeChasersForPo, so the follow-up never fires spuriously.
+export async function markChaserSent(poNumber: string, sentLevel: 1 | 2): Promise<void> {
+  const { level2_days } = await getDeadlines();
+  const followUpDays = Math.max(1, level2_days);
+  await upsertChaser({
+    poNumber,
+    position: null,
+    level: 2,
+    status: "snoozed",
+    snoozeUntil: addBusinessDays(todayIso(), followUpDays),
+    action: `sent_level_${sentLevel}`,
+  });
 }
 
 export interface ChaserState {

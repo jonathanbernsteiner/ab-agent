@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   X, Check, Copy, Mail, AlarmClock, CheckCheck,
-  ExternalLink, ChevronDown, Loader2, FileText, Package,
+  ExternalLink, ChevronDown, Loader2, FileText, Package, Send,
 } from "lucide-react";
 import { StatusPill } from "@/components/ui/panel";
 import { Button } from "@/components/ui/button";
@@ -202,15 +202,26 @@ function DrawerBody({
           <div style={{ marginBottom: 22 }}>
             <SectionTitle>Push back to supplier</SectionTitle>
             <p style={{ fontSize: 12.5, color: "#64748B", margin: "6px 0 8px" }}>
-              Ask the supplier to fix the deviations above. Nothing is sent automatically — copy it or open it in your mail client.
+              {data.canSendEmail
+                ? "Ask the supplier to fix the deviations above. Review the draft, then send it from your connected mailbox — it replies on the original email thread."
+                : "Ask the supplier to fix the deviations above. Nothing is sent automatically — copy it or open it in your mail client."}
             </p>
-            <EmailComposer draft={pushbackDraft} tag="pushback" copy={copy} copied={copied} />
+            <EmailComposer
+              draft={pushbackDraft}
+              tag="pushback"
+              copy={copy}
+              copied={copied}
+              canSend={data.canSendEmail}
+              abId={data.abId}
+              sendMeta={{ kind: "pushback", poNumber: data.poNumber, supplier: data.supplier }}
+              onSent={() => refresh()}
+            />
           </div>
         )}
 
         {/* Overdue chaser */}
         {data.overdue && (
-          <OverdueBlock data={data} post={post} copy={copy} copied={copied} busy={busy} />
+          <OverdueBlock data={data} post={post} copy={copy} copied={copied} busy={busy} refresh={refresh} />
         )}
 
         {/* What AB Agent read */}
@@ -303,22 +314,52 @@ function LineItemCard({
   );
 }
 
-// Editable To / Subject / Body with Copy + Open-in-mail. Used for pushback and chaser.
+// Editable To / Subject / Body with Copy + Open-in-mail, plus a real Send button
+// when a Gmail mailbox is connected. Used for pushback and chaser. sendMeta
+// travels with the send so the server can advance the flow (log the pushback,
+// snooze + escalate the chaser, remember the contact); onMarkSent covers the
+// copy/mail-client path where we can't observe the send.
 function EmailComposer({
-  draft, tag, copy, copied, children,
+  draft, tag, copy, copied, canSend, abId, sendMeta, onSent, onMarkSent, children,
 }: {
   draft: { to: string; subject: string; body: string };
   tag: string;
   copy: (text: string, tag: string) => void;
   copied: string | null;
+  canSend?: boolean;
+  abId?: string | null;
+  sendMeta?: Record<string, unknown>;
+  onSent?: () => void;
+  onMarkSent?: (to: string) => void;
   children?: React.ReactNode;
 }) {
   const [to, setTo] = useState(draft.to);
   const [subject, setSubject] = useState(draft.subject);
   const [body, setBody] = useState(draft.body);
+  const [sendState, setSendState] = useState<"idle" | "sending" | "sent" | "error">("idle");
+  const [sendError, setSendError] = useState<string | null>(null);
 
   const mailto = `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
   const full = `To: ${to}\nSubject: ${subject}\n\n${body}`;
+
+  async function send() {
+    setSendState("sending");
+    setSendError(null);
+    try {
+      const res = await fetch("/api/mail/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ to, subject, body, abId: abId ?? null, ...(sendMeta ?? {}) }),
+      });
+      const json = (await res.json()) as { error?: string };
+      if (!res.ok) throw new Error(json.error || "Send failed.");
+      setSendState("sent");
+      onSent?.();
+    } catch (err) {
+      setSendError(err instanceof Error ? err.message : "Send failed.");
+      setSendState("error");
+    }
+  }
 
   return (
     <div style={{ marginTop: 8 }}>
@@ -329,24 +370,37 @@ function EmailComposer({
       <label style={fieldLabel}>Message</label>
       <textarea value={body} onChange={(e) => setBody(e.target.value)} rows={9} style={{ ...inputStyle, resize: "vertical", fontFamily: "var(--font-jetbrains-mono), monospace", fontSize: 12.5 }} />
       <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap", position: "relative" }}>
+        {canSend && (
+          <Button size="sm" onClick={send} disabled={sendState === "sending" || sendState === "sent" || !to.trim()}>
+            {sendState === "sending" ? <Loader2 className="animate-spin" /> : sendState === "sent" ? <Check /> : <Send />}
+            {sendState === "sent" ? "Sent" : "Send email"}
+          </Button>
+        )}
         <Button size="sm" variant="outline" onClick={() => copy(full, tag)}>
           {copied === tag ? <Check /> : <Copy />} {copied === tag ? "Copied" : "Copy email"}
         </Button>
-        <Button size="sm" asChild><a href={mailto}><Mail /> Open in mail client</a></Button>
+        <Button size="sm" variant={canSend ? "outline" : "default"} asChild><a href={mailto}><Mail /> Open in mail client</a></Button>
+        {onMarkSent && (
+          <Button size="sm" variant="outline" onClick={() => onMarkSent(to)}>
+            <CheckCheck /> Mark as sent
+          </Button>
+        )}
         {children}
       </div>
+      {sendError && <p style={{ fontSize: 12.5, color: "#DC2626", margin: "8px 0 0" }}>{sendError}</p>}
     </div>
   );
 }
 
 function OverdueBlock({
-  data, post, copy, copied, busy,
+  data, post, copy, copied, busy, refresh,
 }: {
   data: DrawerData;
   post: (url: string, body: unknown, tag: string) => Promise<void>;
   copy: (text: string, tag: string) => void;
   copied: string | null;
   busy: string | null;
+  refresh: () => Promise<void>;
 }) {
   const [snoozeOpen, setSnoozeOpen] = useState(false);
   const draft = {
@@ -361,9 +415,26 @@ function OverdueBlock({
         Chaser draft {data.overdue!.level === 2 && <span style={{ color: "var(--overdue)" }}>· level 2 (with deadline)</span>}
       </SectionTitle>
       <p style={{ fontSize: 12.5, color: "#64748B", margin: "6px 0 0" }}>
-        No confirmation for {data.overdue!.businessDaysWaiting} business days. Remind the supplier, or snooze / resolve.
+        No confirmation for {data.overdue!.businessDaysWaiting} business days. Send the reminder (or mark it sent if
+        you mailed it yourself) — if the supplier stays silent it resurfaces escalated after{" "}
+        {data.overdue!.followUpDays} business day{data.overdue!.followUpDays === 1 ? "" : "s"}. Or snooze / resolve.
       </p>
-      <EmailComposer draft={draft} tag="chaser" copy={copy} copied={copied}>
+      <EmailComposer
+        draft={draft}
+        tag="chaser"
+        copy={copy}
+        copied={copied}
+        canSend={data.canSendEmail}
+        sendMeta={{ kind: "chaser", poNumber: data.poNumber, supplier: data.supplier, level: data.overdue!.level }}
+        onSent={() => refresh()}
+        onMarkSent={(to) =>
+          post(
+            "/api/chasers",
+            { poNumber: data.poNumber, action: "sent", level: data.overdue!.level, to, supplier: data.supplier },
+            "sent",
+          )
+        }
+      >
         <div style={{ position: "relative" }}>
           <Button size="sm" variant="outline" onClick={() => setSnoozeOpen((s) => !s)} disabled={busy !== null}>
             <AlarmClock /> Snooze <ChevronDown size={13} />

@@ -33,7 +33,13 @@ function pdfInputs(msg: MailMessage): IngestInput[] {
   // Keep the provider message id on the record: a future outbound reply threads
   // to the AB by replying to this sender/message (In-Reply-To), and the sender
   // address is the exact, correct reply-to — no vendor-master lookup needed.
-  const sourceMeta = { from: msg.from, subject: msg.subject, messageId: msg.externalId };
+  const sourceMeta = {
+    from: msg.from,
+    subject: msg.subject,
+    messageId: msg.externalId,
+    ...(msg.threadId ? { threadId: msg.threadId } : {}),
+    ...(msg.rfcMessageId ? { rfcMessageId: msg.rfcMessageId } : {}),
+  };
 
   const pdfs = msg.attachments.filter(
     (a) =>
