@@ -183,7 +183,7 @@ export async function getAwaiting(signature?: Signature): Promise<AwaitingResult
       .map((m) => m.po_number as string),
   );
 
-  const { overdue_days, level2_days } = deadlines;
+  const { overdue_days, level2_days, escalation_days } = deadlines;
 
   // One card per PO (earliest po_date line represents it).
   const byPo = new Map<string, OpenPoRow>();
@@ -209,9 +209,13 @@ export async function getAwaiting(signature?: Signature): Promise<AwaitingResult
     // Time-based escalation, but a human/persisted level can be higher (a sent
     // level-2 reminder bumps the stored level to 3). Level 3 = escalation:
     // reminder 1 unanswered, reminder 2 unanswered — the third round goes
-    // internal, whatever the exact day count.
+    // internal after a further escalation_days of silence.
     const timeLevel: 1 | 2 | 3 =
-      waiting > overdue_days + 2 * level2_days ? 3 : waiting > overdue_days + level2_days ? 2 : 1;
+      waiting > overdue_days + level2_days + escalation_days
+        ? 3
+        : waiting > overdue_days + level2_days
+          ? 2
+          : 1;
     const level = Math.min(3, Math.max(timeLevel, chaser?.level ?? 1)) as 1 | 2 | 3;
 
     const poFields = {

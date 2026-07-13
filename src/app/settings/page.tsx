@@ -44,6 +44,7 @@ export default async function SettingsPage({
         name: session.company.name,
         overdueDays: session.company.overdue_days,
         level2Days: session.company.level2_days,
+        escalationDays: session.company.escalation_days,
       }}
       members={members}
       isOwner={session.profile.role === "owner"}

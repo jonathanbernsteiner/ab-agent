@@ -29,7 +29,7 @@ export interface IntegrationProps {
 
 interface Props {
   profile: { name: string | null; email: string | null; role: string };
-  company: { name: string; overdueDays: number; level2Days: number };
+  company: { name: string; overdueDays: number; level2Days: number; escalationDays: number };
   members: Member[];
   isOwner: boolean;
   integration: IntegrationProps;
@@ -124,7 +124,7 @@ function CompanySection({ company, isOwner }: { company: Props["company"]; isOwn
     <>
       <h2 style={h2}>Company</h2>
       <p style={sub}>Company details and overdue deadlines.</p>
-      <Panel style={{ padding: 20, maxWidth: 520 }}>
+      <Panel style={{ padding: 20, maxWidth: 620 }}>
         <form action={action}>
           <label style={label}>Company name</label>
           <input name="name" defaultValue={company.name} disabled={!isOwner} style={input} />
@@ -137,6 +137,10 @@ function CompanySection({ company, isOwner }: { company: Props["company"]; isOwn
             <div style={{ flex: 1 }}>
               <label style={label}>2nd reminder after (more days)</label>
               <input name="level2_days" type="number" min={0} defaultValue={company.level2Days} disabled={!isOwner} style={input} />
+            </div>
+            <div style={{ flex: 1 }}>
+              <label style={label}>Escalation after (more days)</label>
+              <input name="escalation_days" type="number" min={0} defaultValue={company.escalationDays} disabled={!isOwner} style={input} />
             </div>
           </div>
 

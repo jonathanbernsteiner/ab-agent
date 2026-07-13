@@ -34,9 +34,10 @@ export async function updateCompanyAction(_p: ActionResult, form: FormData): Pro
   });
   const overdue = Number(form.get("overdue_days"));
   const level2 = Number(form.get("level2_days"));
-  if (Number.isFinite(overdue) && Number.isFinite(level2)) {
+  const escalation = Number(form.get("escalation_days"));
+  if (Number.isFinite(overdue) && Number.isFinite(level2) && Number.isFinite(escalation)) {
     await runWithCompany(session.company.id, () =>
-      saveDeadlines({ overdue_days: overdue, level2_days: level2 }),
+      saveDeadlines({ overdue_days: overdue, level2_days: level2, escalation_days: escalation }),
     );
   }
   revalidatePath("/settings");

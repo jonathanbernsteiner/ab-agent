@@ -402,7 +402,10 @@ export async function getDrawer(
         snoozed: card.snoozed,
         snoozeUntil: card.snoozeUntil,
         chaser: card.chaser,
-        followUpDays: Math.max(1, deadlines.level2_days),
+        followUpDays: Math.max(
+          1,
+          card.level === 1 ? deadlines.level2_days : deadlines.escalation_days,
+        ),
       };
     }
   }

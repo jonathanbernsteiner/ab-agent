@@ -47,6 +47,7 @@ export interface Company {
   intake_email: string | null;
   overdue_days: number;
   level2_days: number;
+  escalation_days: number;
 }
 
 export interface SessionContext {
@@ -71,7 +72,7 @@ export const getSession = cache(async (): Promise<SessionContext | null> => {
   const admin = getSupabase();
   const { data: profile } = await admin
     .from("profiles")
-    .select("id, company_id, name, email, role, companies(id, name, intake_email, overdue_days, level2_days)")
+    .select("id, company_id, name, email, role, companies(id, name, intake_email, overdue_days, level2_days, escalation_days)")
     .eq("id", user.id)
     .limit(1)
     .single();

@@ -30,7 +30,15 @@ export async function POST(req: Request) {
       if (typeof body.overdue_days !== "number" || typeof body.level2_days !== "number") {
         return NextResponse.json({ error: "overdue_days and level2_days required." }, { status: 400 });
       }
-      await saveDeadlines({ overdue_days: body.overdue_days, level2_days: body.level2_days });
+      // escalation_days is optional so older clients keep working; missing
+      // means "keep the current value".
+      const current = await getDeadlines();
+      await saveDeadlines({
+        overdue_days: body.overdue_days,
+        level2_days: body.level2_days,
+        escalation_days:
+          typeof body.escalation_days === "number" ? body.escalation_days : current.escalation_days,
+      });
       return NextResponse.json({ ok: true });
     } catch (err) {
       console.error("[settings/deadlines]", err);

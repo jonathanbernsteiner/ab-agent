@@ -59,6 +59,7 @@ export async function signUpAction(_prev: AuthResult, formData: FormData): Promi
       intake_email: `ab-${userId.slice(0, 8)}@inbound.example.com`,
       overdue_days: 3,
       level2_days: 3,
+      escalation_days: 3,
     })
     .select("id")
     .single();

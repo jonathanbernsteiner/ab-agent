@@ -703,8 +703,10 @@ export async function upsertChaser(args: {
 // the next day. An AB arriving meanwhile resolves the chaser via
 // closeChasersForPo, so the follow-up never fires spuriously.
 export async function markChaserSent(poNumber: string, sentLevel: 1 | 2 | 3): Promise<void> {
-  const { level2_days } = await getDeadlines();
-  const followUpDays = Math.max(1, level2_days);
+  // A sent level-1 hides until the 2nd-reminder window ends; a sent level-2
+  // (or re-snoozed escalation) hides for the escalation window.
+  const { level2_days, escalation_days } = await getDeadlines();
+  const followUpDays = Math.max(1, sentLevel === 1 ? level2_days : escalation_days);
   await upsertChaser({
     poNumber,
     position: null,

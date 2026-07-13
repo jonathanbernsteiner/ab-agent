@@ -66,8 +66,8 @@ export async function POST(req: Request) {
     }
 
     if (body.action === "escalated") {
-      const { level2_days } = await getDeadlines();
-      const until = addBusinessDays(todayIso(), Math.max(1, level2_days));
+      const { escalation_days } = await getDeadlines();
+      const until = addBusinessDays(todayIso(), Math.max(1, escalation_days));
       for (const poNumber of poNumbers) {
         await upsertChaser({
           poNumber,

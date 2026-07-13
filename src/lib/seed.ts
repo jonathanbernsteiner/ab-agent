@@ -160,6 +160,7 @@ export async function ensureDemoCompany(): Promise<{
       intake_email: "ab-demo@inbound.example.com",
       overdue_days: 3,
       level2_days: 3,
+      escalation_days: 3,
     })
     .select("id")
     .single();
