@@ -1,7 +1,7 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { runImport, recordDecision, getActivePoLines, getExportRows } from "@/lib/store";
-import { getInbox } from "@/lib/views";
+import { getMatching } from "@/lib/views";
 import { runWithCompany } from "@/lib/tenant";
 import { installFakeDb } from "./helpers/harness";
 import type { PoLine } from "@/lib/types";
@@ -47,10 +47,11 @@ test("two companies with the same PO number never see each other's data", async 
   assert.equal(aExport.length, 1, "A has its approved row");
   assert.equal(bExport.length, 0, "B sees none of A's decisions");
 
-  // Inbox is likewise isolated (B imported a PO but has no ABs/decisions of A's).
-  const aInbox = await runWithCompany(A, () => getInbox());
-  const bInbox = await runWithCompany(B, () => getInbox());
-  // Neither leaks the other's supplier into its rows/digest.
+  // The Matching workspace is likewise isolated (B imported a PO but has no
+  // ABs/decisions of A's).
+  const aInbox = await runWithCompany(A, () => getMatching());
+  const bInbox = await runWithCompany(B, () => getMatching());
+  // Neither leaks the other's supplier into its rows/queue.
   const aBlob = JSON.stringify(aInbox);
   const bBlob = JSON.stringify(bInbox);
   assert.ok(!aBlob.includes("Beta AG"), "A never sees Beta");

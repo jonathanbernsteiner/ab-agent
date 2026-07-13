@@ -34,6 +34,8 @@ export function findingLabelEn(f: Finding): string {
       return "Position has no matching PO line";
     case "no_po_line":
       return "No matching PO line";
+    case "superseded":
+      return "Superseded a previous confirmation";
     default:
       return f.human;
   }
@@ -74,6 +76,9 @@ export function findingsSummaryEn(findings: Finding[]): string {
         break;
       case "no_po_line":
         parts.push("Line not confirmed");
+        break;
+      case "superseded":
+        parts.push("Superseded");
         break;
       default:
         parts.push(f.type);

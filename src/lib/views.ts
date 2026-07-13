@@ -4,34 +4,16 @@ import { getCompanyId } from "@/lib/tenant";
 import { todayIso, formatEn } from "@/lib/dates";
 import { getAcceptedKeys } from "@/lib/store";
 import { getAwaiting, getDigest } from "@/lib/readmodel";
-import { findingsSummaryEn, findingLabelEn } from "@/lib/findings";
-import type { Finding, PositionResult } from "@/lib/types";
+import { findingLabelEn } from "@/lib/findings";
+import { needsHuman } from "@/lib/types";
+import type {
+  EffectiveStatus,
+  Finding,
+  MatchStatus,
+  PositionResult,
+} from "@/lib/types";
 
 export type InboxStatus = "match" | "deviation" | "overdue" | "no_po" | "done";
-export type InboxTab = "all" | "deviations" | "overdue" | "done";
-
-export interface InboxRow {
-  id: string;
-  entryType: "ab" | "po";
-  entryId: string; // abId or poNumber
-  abNumber: string | null;
-  poNumber: string | null;
-  supplier: string | null;
-  status: InboxStatus;
-  keyFindings: string;
-  ageDays: number;
-  urgency: number;
-  tabs: InboxTab[];
-  bulk: "accept" | "snooze_resolve" | null;
-}
-
-export interface InboxData {
-  rows: InboxRow[];
-  counts: Record<InboxTab, number>;
-  digest: Awaited<ReturnType<typeof getDigest>>;
-  digestCount: number;
-}
-
 function daysSince(iso: string | null): number {
   if (!iso) return 0;
   const then = Date.parse(iso.slice(0, 10) + "T00:00:00Z");
@@ -39,196 +21,166 @@ function daysSince(iso: string | null): number {
   return Math.max(0, Math.round((now - then) / 86400000));
 }
 
-export async function getInbox(): Promise<InboxData> {
-  const sb = getSupabase();
-  const cid = getCompanyId();
 
-  // Every read the inbox needs is independent — fire them concurrently instead
-  // of six sequential round-trips.
-  const [accepted, absRes, matchesRes, awaiting, digest] = await Promise.all([
-    getAcceptedKeys(),
-    sb
-      .from("abs")
-      .select("id, ab_number, supplier, po_number, doc_kind, received_at")
-      .eq("company_id", cid)
-      .order("received_at", { ascending: false }),
-    sb
-      .from("matches")
-      .select("ab_id, po_number, overall_bucket, positions")
-      .eq("company_id", cid),
-    getAwaiting(),
-    getDigest(),
-  ]);
-  const abs = absRes.data;
-  const matchesData = matchesRes.data;
-  const matchByAb = new Map<string, { bucket: string; positions: PositionResult[]; po_number: string | null }>();
-  for (const m of matchesData ?? []) {
-    matchByAb.set(m.ab_id as string, {
-      bucket: m.overall_bucket as string,
-      positions: (m.positions as PositionResult[]) ?? [],
-      po_number: m.po_number as string | null,
-    });
-  }
+// ── Matching: one line-grain spine, three lenses (Inbox / All / Done) ────────
 
-  const rows: InboxRow[] = [];
+export type MatchTab = "inbox" | "all" | "done";
 
-  for (const ab of abs ?? []) {
-    const age = daysSince(ab.received_at as string);
-    const base = {
-      id: ab.id as string,
-      entryType: "ab" as const,
-      entryId: ab.id as string,
-      abNumber: ab.ab_number as string | null,
-      poNumber: ab.po_number as string | null,
-      supplier: ab.supplier as string | null,
-      ageDays: age,
-    };
-
-    if (ab.doc_kind !== "ab") {
-      rows.push({ ...base, status: "no_po", keyFindings: "Not an order confirmation — no PO", urgency: 400 + age, tabs: ["all"], bulk: null });
-      continue;
-    }
-
-    const match = matchByAb.get(ab.id as string);
-    if (!match) {
-      rows.push({ ...base, status: "no_po", keyFindings: "Awaiting match", urgency: 300 + age, tabs: ["all"], bulk: null });
-      continue;
-    }
-
-    if (match.bucket === "match") {
-      rows.push({ ...base, status: "done", keyFindings: "Auto-confirmed", urgency: age, tabs: ["all", "done"], bulk: null });
-    } else if (match.bucket === "no_po") {
-      rows.push({ ...base, status: "no_po", keyFindings: "PO not in current SAP list", urgency: 420 + age, tabs: ["all"], bulk: null });
-    } else {
-      // deviation
-      const unresolved = match.positions.filter(
-        (p) => p.bucket === "deviation" && !accepted.has(`${match.po_number}|${p.position}`) && !accepted.has(`${match.po_number}|*`),
-      );
-      if (unresolved.length === 0) {
-        rows.push({ ...base, status: "done", keyFindings: "Resolved", urgency: age, tabs: ["all", "done"], bulk: null });
-      } else {
-        const allFindings = unresolved.flatMap((p) => p.findings);
-        rows.push({
-          ...base,
-          status: "deviation",
-          keyFindings: findingsSummaryEn(allFindings),
-          urgency: 600 + age,
-          tabs: ["all", "deviations"],
-          bulk: "accept",
-        });
-      }
-    }
-  }
-
-  // Overdue POs (no confirmation).
-  for (const o of awaiting.overdue) {
-    rows.push({
-      id: `po:${o.poNumber}`,
-      entryType: "po",
-      entryId: o.poNumber,
-      abNumber: null,
-      poNumber: o.poNumber,
-      supplier: o.supplier,
-      status: "overdue",
-      keyFindings: `No confirmation for ${o.businessDaysWaiting} business days`,
-      ageDays: o.businessDaysWaiting,
-      urgency: 1000 + o.businessDaysWaiting * 10 + (o.level === 2 ? 500 : 0),
-      tabs: ["all", "overdue"],
-      bulk: "snooze_resolve",
-    });
-  }
-
-  rows.sort((a, b) => b.urgency - a.urgency);
-
-  const counts: Record<InboxTab, number> = {
-    all: rows.length,
-    deviations: rows.filter((r) => r.tabs.includes("deviations")).length,
-    overdue: rows.filter((r) => r.tabs.includes("overdue")).length,
-    done: rows.filter((r) => r.tabs.includes("done")).length,
-  };
-
-  return { rows, counts, digest, digestCount: digest.length };
-}
-
-// ── Purchase Orders: one row per PO line item ───────────────────────────────
-
-export type PoLineStatus =
-  | "open"
-  | "awaiting confirmation"
-  | "confirmed"
-  | "deviation"
-  | "overdue";
-
-export interface PoLineItemRow {
+export interface MatchLineRow {
   poNumber: string;
   position: number;
   supplier: string | null;
   article: string | null;
   orderedQty: number | null;
+  confirmedQty: number | null;
+  unitPrice: number | null;
+  confirmedPrice: number | null;
   requestedDate: string | null;
   confirmedDate: string | null;
-  status: PoLineStatus;
+  status: EffectiveStatus;
+  keyFindings: string | null;
+  abId: string | null; // source AB, for the drawer
+  ageDays: number;
+  urgency: number;
+  tabs: MatchTab[];
 }
 
-export async function getPoLineItems(): Promise<PoLineItemRow[]> {
+export interface MatchingData {
+  rows: MatchLineRow[];
+  counts: Record<MatchTab, number>;
+  unmatchedDocs: UnmatchedDoc[]; // ABs whose PO isn't in SAP yet (auto-rematch on import)
+  digestCount: number;
+}
+
+export interface UnmatchedDoc {
+  abId: string;
+  poNumber: string | null;
+  supplier: string | null;
+  abNumber: string | null;
+  receivedAt: string | null;
+}
+
+const STATUS_URGENCY: Record<EffectiveStatus, number> = {
+  overdue: 1000,
+  to_review: 800,
+  externally_changed: 700,
+  awaiting: 300,
+  confirmed: 100,
+  exported: 50,
+  archived: 0,
+};
+
+export async function getMatching(): Promise<MatchingData> {
   const sb = getSupabase();
   const cid = getCompanyId();
-  const [posRes, accepted, matchesRes, awaiting] = await Promise.all([
+
+  const [posRes, awaiting, unmatchedRes, digest] = await Promise.all([
     sb
       .from("pos")
-      .select("po_number, position, supplier, article, ordered_qty, requested_date, confirmed_date, confirmed_source, status")
+      .select(
+        "po_number, position, supplier, article, ordered_qty, unit_price, confirmed_qty, confirmed_price, requested_date, confirmed_date, status, findings_summary, source_ab_id, exported_at, po_date",
+      )
       .eq("company_id", cid)
-      .neq("status", "archived")
       .order("po_number", { ascending: true })
       .order("position", { ascending: true }),
-    getAcceptedKeys(),
-    sb.from("matches").select("po_number, positions").eq("company_id", cid),
     getAwaiting(),
+    sb
+      .from("abs")
+      .select("id, po_number, supplier, ab_number, received_at, doc_kind, matched_at")
+      .eq("company_id", cid)
+      .eq("doc_kind", "ab")
+      .order("received_at", { ascending: false }),
+    getDigest(),
   ]);
-  const pos = posRes.data;
-  const matchPos = new Map<string, { bucket: string; confirmed_date: string | null }>();
-  for (const m of matchesRes.data ?? []) {
-    for (const p of (m.positions as PositionResult[]) ?? []) {
-      if (p.position != null) matchPos.set(`${m.po_number}|${p.position}`, { bucket: p.bucket, confirmed_date: p.confirmed_date });
-    }
-  }
-  const overdueSet = new Set(awaiting.overdue.map((o) => o.poNumber));
 
-  const rows: PoLineItemRow[] = [];
-  for (const line of pos ?? []) {
-    const key = `${line.po_number}|${line.position}`;
-    let status: PoLineStatus;
-    let confirmedDate: string | null = line.confirmed_date as string | null;
+  // PO numbers currently overdue (awaiting + past grace, not snoozed), and their
+  // wait in business days — the read-time overlay that turns `awaiting` into
+  // `overdue` without storing it.
+  const overdueWait = new Map<string, number>();
+  for (const o of awaiting.overdue) overdueWait.set(o.poNumber, o.businessDaysWaiting);
 
-    if (line.status === "confirmed" || line.status === "externally_changed") {
-      status = "confirmed";
-    } else {
-      const m = matchPos.get(key);
-      if (m?.bucket === "deviation" && !accepted.has(key) && !accepted.has(`${line.po_number}|*`)) {
-        status = "deviation";
-        confirmedDate = confirmedDate ?? m.confirmed_date;
-      } else if (m && (m.bucket === "match" || accepted.has(key))) {
-        status = "confirmed";
-        confirmedDate = confirmedDate ?? m.confirmed_date;
-      } else if (overdueSet.has(line.po_number as string)) {
-        status = "overdue";
-      } else {
-        status = "awaiting confirmation";
-      }
+  const rows: MatchLineRow[] = [];
+  for (const line of posRes.data ?? []) {
+    const stored = line.status as MatchStatus;
+    const poNumber = line.po_number as string;
+
+    // Effective status: derive `overdue` and `exported` at read time.
+    let status: EffectiveStatus = stored;
+    if (stored === "awaiting" && overdueWait.has(poNumber)) status = "overdue";
+    else if (stored === "confirmed" && line.exported_at) status = "exported";
+
+    const tabs: MatchTab[] = [];
+    if (stored !== "archived") tabs.push("all");
+    if (needsHuman(status)) tabs.push("inbox");
+    if (status === "confirmed" || status === "exported" || stored === "archived") {
+      tabs.push("done");
     }
+
+    const ageDays =
+      status === "overdue"
+        ? overdueWait.get(poNumber) ?? 0
+        : daysSince((line.confirmed_date as string) ?? null);
 
     rows.push({
-      poNumber: line.po_number as string,
+      poNumber,
       position: line.position as number,
       supplier: line.supplier as string | null,
       article: line.article as string | null,
       orderedQty: line.ordered_qty as number | null,
+      confirmedQty: line.confirmed_qty as number | null,
+      unitPrice: line.unit_price as number | null,
+      confirmedPrice: line.confirmed_price as number | null,
       requestedDate: line.requested_date as string | null,
-      confirmedDate,
+      confirmedDate: line.confirmed_date as string | null,
       status,
+      keyFindings: (line.findings_summary as string | null) ?? statusLabel(status),
+      abId: (line.source_ab_id as string | null) ?? null,
+      ageDays,
+      urgency: STATUS_URGENCY[status] + ageDays,
+      tabs,
     });
   }
-  return rows;
+
+  rows.sort((a, b) => b.urgency - a.urgency);
+
+  const unmatchedDocs: UnmatchedDoc[] = [];
+  for (const d of unmatchedRes.data ?? []) {
+    if (d.matched_at) continue;
+    unmatchedDocs.push({
+      abId: d.id as string,
+      poNumber: d.po_number as string | null,
+      supplier: d.supplier as string | null,
+      abNumber: d.ab_number as string | null,
+      receivedAt: d.received_at as string | null,
+    });
+  }
+
+  const counts: Record<MatchTab, number> = {
+    inbox: rows.filter((r) => r.tabs.includes("inbox")).length + unmatchedDocs.length,
+    all: rows.filter((r) => r.tabs.includes("all")).length,
+    done: rows.filter((r) => r.tabs.includes("done")).length,
+  };
+
+  return { rows, counts, unmatchedDocs, digestCount: digest.length };
+}
+
+function statusLabel(s: EffectiveStatus): string {
+  switch (s) {
+    case "awaiting":
+      return "Awaiting confirmation";
+    case "overdue":
+      return "No confirmation — overdue";
+    case "to_review":
+      return "Needs review";
+    case "confirmed":
+      return "Confirmed";
+    case "exported":
+      return "Exported to SAP";
+    case "externally_changed":
+      return "Changed in SAP";
+    case "archived":
+      return "Closed in SAP";
+  }
 }
 
 // ── The shared Drawer ───────────────────────────────────────────────────────

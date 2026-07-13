@@ -5,7 +5,7 @@ import SettingsClient from "@/components/SettingsClient";
 import { getSession } from "@/lib/auth/server";
 import { listMembers } from "@/lib/auth/team";
 import { runWithCompany } from "@/lib/tenant";
-import { getMailAccounts, getMailActivity, getMailStats } from "@/lib/mail/store";
+import { getMailAccounts } from "@/lib/mail/store";
 import { allProviders } from "@/lib/mail/providers";
 
 export const dynamic = "force-dynamic";
@@ -18,11 +18,7 @@ export default async function SettingsPage() {
   const members = await listMembers(session.company.id);
 
   // Mailbox integration state (empty until a mailbox is connected).
-  const { accounts, activity, stats } = await runWithCompany(session.company.id, async () => ({
-    accounts: await getMailAccounts(),
-    activity: await getMailActivity(25),
-    stats: await getMailStats(),
-  }));
+  const accounts = await runWithCompany(session.company.id, () => getMailAccounts());
 
   return (
     <SettingsClient
@@ -33,14 +29,12 @@ export default async function SettingsPage() {
       }}
       company={{
         name: session.company.name,
-        intakeEmail: session.company.intake_email,
         overdueDays: session.company.overdue_days,
         level2Days: session.company.level2_days,
       }}
       members={members}
       isOwner={session.profile.role === "owner"}
       integration={{
-        intakeEmail: session.company.intake_email ?? config.intakeEmail(),
         providers: allProviders()
           .filter((p) => p.id !== "manual")
           .map((p) => ({ id: p.id, label: p.label, connectable: p.connectable })),
@@ -52,8 +46,6 @@ export default async function SettingsPage() {
           lastPolledAt: a.lastPolledAt ?? null,
           lastError: a.lastError ?? null,
         })),
-        activity,
-        stats,
       }}
     />
   );

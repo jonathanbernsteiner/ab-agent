@@ -110,7 +110,7 @@ test("3-day cycle: decisions, snoozes and chasers survive every daily re-import"
 
   const cLines = await getActivePoLines("PO-C");
   assert.equal(cLines.length, 1, "PO-C is active again (un-archived), not duplicated");
-  assert.equal(cLines[0].status, "open");
+  assert.equal(cLines[0].status, "awaiting");
 
   // Decision + chaser STILL there after a third import.
   assert.ok((await getAcceptedKeys()).has("PO-A|10"), "decision persists to day 3");

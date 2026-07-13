@@ -164,7 +164,7 @@ export async function getAwaiting(signature?: Signature): Promise<AwaitingResult
         .from("pos")
         .select("po_number, position, supplier, article, po_date, requested_date")
         .eq("company_id", cid)
-        .eq("status", "open")
+        .eq("status", "awaiting")
         .order("po_date", { ascending: true }),
     ),
     paginate<{ po_number: string; overall_bucket: string }>(() =>

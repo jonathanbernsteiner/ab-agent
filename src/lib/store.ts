@@ -2,7 +2,16 @@ import "server-only";
 import { getSupabase } from "@/lib/supabase";
 import { getCompanyId } from "@/lib/tenant";
 import { todayIso } from "@/lib/dates";
-import type { MatchResult, PoLine, PositionResult } from "@/lib/types";
+import { findingsSummaryEn } from "@/lib/findings";
+import { matchAb } from "@/lib/matching";
+import { extractionFromRaw } from "@/lib/extraction/extract";
+import type {
+  Finding,
+  MatchResult,
+  MatchStatus,
+  PoLine,
+  PositionResult,
+} from "@/lib/types";
 import type { ExportRow } from "@/lib/sap/export";
 
 // PostgREST (Supabase) caps a single response at the project's max-rows (1000 by
@@ -87,7 +96,7 @@ export async function runImport(
     // What the tool queued for this line (auto match or accepted decision).
     const queued = await getQueuedDate(row.po_number, row.position);
 
-    let status = "open";
+    let status = "awaiting";
     let confirmed_source: string | null = null;
     let confirmed_date: string | null = null;
     let external_confirmed_date: string | null = null;
@@ -157,6 +166,14 @@ export async function runImport(
     }
   }
 
+  // An order confirmation may have arrived before its PO was in SAP (unmatched
+  // document queue). Now that these POs are imported, re-match those ABs — no
+  // human step — then fold every AB/decision back onto the freshly-imported
+  // lines so their spine status/confirmed fields reflect the confirmations.
+  const importedPos = new Set(rows.map((r) => r.po_number));
+  await rematchUnmatchedAbs(importedPos);
+  await recomputeImportedPos(importedPos);
+
   return {
     importRunId,
     inserted,
@@ -165,6 +182,231 @@ export async function runImport(
     confirmedBySap,
     externallyChanged,
   };
+}
+
+// ── Materialized spine: the sole writer of a line's status + promoted fields ──
+
+// Recompute every line of one PO from its facts, latest AB match, and accepted
+// decisions, and write the result onto the pos rows. Called after each AB
+// ingest, decision, and SAP import. Deterministic and idempotent.
+export async function recomputePo(poNumber: string): Promise<void> {
+  const sb = getSupabase();
+  const cid = getCompanyId();
+  const [linesRes, matches, decisions] = await Promise.all([
+    sb.from("pos").select("*").eq("company_id", cid).eq("po_number", poNumber),
+    paginate<MatchRow>(() =>
+      sb
+        .from("matches")
+        .select("ab_id, positions, created_at")
+        .eq("company_id", cid)
+        .eq("po_number", poNumber)
+        .order("created_at", { ascending: false }),
+    ),
+    paginate<AcceptRow>(() =>
+      sb
+        .from("decisions")
+        .select("position, confirmed_date, confirmed_qty, confirmed_price, kind, created_at")
+        .eq("company_id", cid)
+        .eq("po_number", poNumber)
+        .eq("kind", "accept")
+        .order("created_at", { ascending: false }),
+    ),
+  ]);
+  const lines = (linesRes.data as PoLine[]) ?? [];
+  for (const line of lines) {
+    const patch = computeLinePatch(line, matches, decisions);
+    if (!patch) continue;
+    await sb
+      .from("pos")
+      .update({ ...patch, updated_at: new Date().toISOString() })
+      .eq("company_id", cid)
+      .eq("id", line.id!);
+  }
+}
+
+interface MatchRow {
+  ab_id: string;
+  positions: unknown;
+  created_at: unknown;
+}
+interface AcceptRow {
+  position: number | null;
+  confirmed_date: string | null;
+  confirmed_qty: number | null;
+  confirmed_price: number | null;
+  kind: string;
+  created_at: unknown;
+}
+
+interface LinePatch {
+  status: MatchStatus;
+  confirmed_source: string | null;
+  confirmed_date: string | null;
+  confirmed_qty: number | null;
+  confirmed_price: number | null;
+  findings: Finding[];
+  findings_summary: string | null;
+  source_ab_id: string | null;
+}
+
+// Pure projection: (line facts, matches newest-first, accepted decisions) → the
+// spine columns to write. SAP-owned states win over AB confirmations.
+function computeLinePatch(
+  line: PoLine,
+  matches: MatchRow[],
+  decisions: AcceptRow[],
+): LinePatch | null {
+  // Terminal / SAP-authoritative states are not re-derived from ABs ("SAP wins").
+  if (line.status === "archived") return null;
+  if (line.external_confirmed_date) return null; // externally_changed
+  if (line.confirmed_source === "sap") return null; // SAP-confirmed the date
+
+  // Newest AB position that refers to this line (by po_id, else by position no.).
+  let matchPos: PositionResult | null = null;
+  let sourceAbId: string | null = null;
+  for (const m of matches) {
+    const positions = (m.positions as PositionResult[]) ?? [];
+    const p = positions.find(
+      (x) =>
+        (line.id != null && x.po_id === line.id) ||
+        (x.position != null && x.position === line.position),
+    );
+    if (p) {
+      matchPos = p;
+      sourceAbId = m.ab_id;
+      break;
+    }
+  }
+
+  // Accepted decision override — a line-specific accept beats a PO-wide ('*').
+  const dec =
+    decisions.find((d) => d.position === line.position) ??
+    decisions.find((d) => d.position == null) ??
+    null;
+
+  let status: MatchStatus = "awaiting";
+  let confirmed_source: string | null = null;
+  let confirmed_date: string | null = null;
+  let confirmed_qty: number | null = null;
+  let confirmed_price: number | null = null;
+  let findings: Finding[] = [];
+
+  if (!matchPos) {
+    status = "awaiting";
+  } else if (matchPos.bucket === "match") {
+    status = "confirmed";
+    confirmed_source = "auto";
+    confirmed_date = matchPos.confirmed_date;
+    confirmed_qty = matchPos.extracted_qty;
+    confirmed_price = matchPos.extracted_price;
+  } else if (dec) {
+    // Deviation that a human accepted → confirmed with the queued values.
+    status = "confirmed";
+    confirmed_source = "approved";
+    confirmed_date = dec.confirmed_date ?? matchPos.confirmed_date;
+    confirmed_qty = dec.confirmed_qty ?? matchPos.extracted_qty;
+    confirmed_price = dec.confirmed_price ?? matchPos.extracted_price;
+  } else {
+    // Deviation awaiting a human decision.
+    status = "to_review";
+    confirmed_date = matchPos.confirmed_date;
+    confirmed_qty = matchPos.extracted_qty;
+    confirmed_price = matchPos.extracted_price;
+    findings = matchPos.findings ?? [];
+  }
+
+  return {
+    status,
+    confirmed_source,
+    confirmed_date,
+    confirmed_qty,
+    confirmed_price,
+    findings,
+    findings_summary: findings.length ? findingsSummaryEn(findings) : null,
+    source_ab_id: matchPos ? sourceAbId : null,
+  };
+}
+
+// Recompute the PO lines touched by this import that carry a confirmation or a
+// decision (the rest are plain 'awaiting', already written by the import loop).
+async function recomputeImportedPos(importedPos: Set<string>): Promise<void> {
+  const sb = getSupabase();
+  const cid = getCompanyId();
+  const [matchPoRows, decPoRows] = await Promise.all([
+    paginate<{ po_number: string | null }>(() =>
+      sb.from("matches").select("po_number").eq("company_id", cid),
+    ),
+    paginate<{ po_number: string | null }>(() =>
+      sb.from("decisions").select("po_number").eq("company_id", cid),
+    ),
+  ]);
+  const touched = new Set<string>();
+  for (const r of matchPoRows) if (r.po_number) touched.add(r.po_number);
+  for (const r of decPoRows) if (r.po_number) touched.add(r.po_number);
+  for (const po of touched) {
+    if (importedPos.has(po)) await recomputePo(po);
+  }
+}
+
+// Re-run matching for every order confirmation still waiting for its PO, when
+// that PO is among the ones just imported. Updates the AB's match row in place
+// and stamps abs.matched_at so it leaves the unmatched queue.
+async function rematchUnmatchedAbs(importedPos: Set<string>): Promise<void> {
+  const sb = getSupabase();
+  const cid = getCompanyId();
+  const unmatched = await paginate<{ id: string; po_number: string | null; doc_kind: string; matched_at: string | null }>(
+    () =>
+      sb
+        .from("abs")
+        .select("id, po_number, doc_kind, matched_at")
+        .eq("company_id", cid)
+        .eq("doc_kind", "ab"),
+  );
+  for (const ab of unmatched) {
+    if (ab.matched_at) continue;
+    if (!ab.po_number || !importedPos.has(ab.po_number)) continue;
+
+    const { data: exRows } = await sb
+      .from("extractions")
+      .select("raw_output")
+      .eq("ab_id", ab.id)
+      .order("created_at", { ascending: false })
+      .limit(1);
+    if (!exRows || !exRows.length) continue;
+    const extraction = extractionFromRaw((exRows[0] as { raw_output: unknown }).raw_output);
+
+    const poLines = await getActivePoLines(ab.po_number);
+    const alreadyConfirmed = confirmedPositions(poLines);
+    const match = matchAb(extraction, poLines, alreadyConfirmed);
+    if (match.overall_bucket === "no_po") continue; // still no lines — leave queued
+
+    await sb
+      .from("matches")
+      .update({
+        po_number: match.po_number,
+        overall_bucket: match.overall_bucket,
+        positions: match.positions,
+      })
+      .eq("company_id", cid)
+      .eq("ab_id", ab.id);
+    await sb
+      .from("abs")
+      .update({ matched_at: new Date().toISOString() })
+      .eq("company_id", cid)
+      .eq("id", ab.id);
+  }
+}
+
+// PO position numbers that already carry a (non-SAP) confirmation — a later AB
+// for one of these is flagged `superseded` and re-enters review.
+export function confirmedPositions(poLines: PoLine[]): Set<number> {
+  const set = new Set<number>();
+  for (const l of poLines) {
+    if (l.status === "confirmed" && l.confirmed_source !== "sap" && l.position != null) {
+      set.add(l.position);
+    }
+  }
+  return set;
 }
 
 // The date the tool has committed for a PO line: an accepted deviation wins,
@@ -266,6 +508,14 @@ export async function persistAb(args: PersistArgs): Promise<string> {
   const sb = getSupabase();
   const cid = getCompanyId();
 
+  // An AB that resolved to real PO lines is "matched"; a real order confirmation
+  // whose PO isn't in SAP yet (no_po) stays in the unmatched queue (matched_at
+  // null) until a later import brings its PO in.
+  const matchedAt =
+    args.docKind === "ab" && args.match && args.match.overall_bucket !== "no_po"
+      ? new Date().toISOString()
+      : null;
+
   const { data: ab, error: abErr } = await sb
     .from("abs")
     .insert({
@@ -280,6 +530,7 @@ export async function persistAb(args: PersistArgs): Promise<string> {
       mime_type: args.mimeType ?? null,
       content_hash: args.contentHash,
       doc_kind: args.docKind,
+      matched_at: matchedAt,
     })
     .select("id")
     .single();
@@ -339,6 +590,8 @@ export async function recordDecision(args: {
     payload: args.payload ?? null,
   });
   if (error) throw error;
+  // Fold the decision onto the spine (an accepted deviation → confirmed).
+  await recomputePo(args.poNumber);
 }
 
 // Accept every still-unresolved deviating position on one AB (bulk / "accept
@@ -550,13 +803,24 @@ export async function recordExportRun(
   rows: ExportRow[],
 ): Promise<void> {
   const sb = getSupabase();
+  const cid = getCompanyId();
   await sb.from("export_runs").insert({
-    company_id: getCompanyId(),
+    company_id: cid,
     filename,
     row_count: rows.length,
     auto_count: rows.filter((r) => r.source === "auto").length,
     approved_count: rows.filter((r) => r.source === "approved").length,
   });
+  // Mark the exported lines on the spine so they read as `exported` (Done).
+  const now = new Date().toISOString();
+  for (const r of rows) {
+    await sb
+      .from("pos")
+      .update({ exported_at: now })
+      .eq("company_id", cid)
+      .eq("po_number", r.po_number)
+      .eq("position", r.position);
+  }
 }
 
 // ── Import / export history (for the Import/Export screen) ───────────────────

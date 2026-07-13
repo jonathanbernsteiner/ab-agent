@@ -66,6 +66,12 @@ const STATUS_STYLES: Record<string, { label: string; fg: string; bg: string }> =
   no_po: { label: "No PO", fg: "var(--pending)", bg: "var(--pending-bg)" },
   open: { label: "Open", fg: "var(--pending)", bg: "var(--pending-bg)" },
   "awaiting confirmation": { label: "Awaiting", fg: "var(--pending)", bg: "var(--pending-bg)" },
+  // Matching-spine effective statuses.
+  awaiting: { label: "Awaiting", fg: "var(--pending)", bg: "var(--pending-bg)" },
+  to_review: { label: "To review", fg: "var(--warn)", bg: "var(--warn-bg)" },
+  exported: { label: "Exported", fg: "var(--ok)", bg: "var(--ok-bg)" },
+  externally_changed: { label: "Changed in SAP", fg: "var(--overdue)", bg: "var(--overdue-bg)" },
+  archived: { label: "Closed", fg: "var(--pending)", bg: "var(--pending-bg)" },
 };
 
 export function StatusPill({ status, label }: { status: string; label?: string }) {

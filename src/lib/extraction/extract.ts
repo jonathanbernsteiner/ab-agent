@@ -87,6 +87,13 @@ export async function extractDocument(input: ExtractInput): Promise<ExtractOutpu
   };
 }
 
+// Rebuild an Extraction from a stored raw tool output (extractions.raw_output).
+// Deterministic, no model call — used to auto-rematch an AB when its PO is
+// imported later.
+export function extractionFromRaw(raw: unknown): Extraction {
+  return normalize((raw ?? {}) as Record<string, unknown>);
+}
+
 // Normalize model output into our Extraction type, hardening dates (ISO, KW).
 function normalize(raw: Record<string, unknown>): Extraction {
   const refYear = new Date().getUTCFullYear();

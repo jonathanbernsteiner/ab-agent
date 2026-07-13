@@ -13,13 +13,13 @@ export interface AuthResult {
 export async function signInAction(_prev: AuthResult, formData: FormData): Promise<AuthResult> {
   const email = String(formData.get("email") ?? "").trim();
   const password = String(formData.get("password") ?? "");
-  const next = String(formData.get("next") ?? "/overview") || "/overview";
+  const next = String(formData.get("next") ?? "/matching") || "/matching";
   if (!email || !password) return { error: "E-Mail und Passwort erforderlich." };
 
   const sb = await createSupabaseServerClient();
   const { error } = await sb.auth.signInWithPassword({ email, password });
   if (error) return { error: "E-Mail oder Passwort ist falsch." };
-  redirect(next.startsWith("/") ? next : "/overview");
+  redirect(next.startsWith("/") ? next : "/matching");
 }
 
 // Sign up: create the auth user (pre-confirmed), a new company, and an owner
@@ -81,7 +81,7 @@ export async function signUpAction(_prev: AuthResult, formData: FormData): Promi
 
   const sb = await createSupabaseServerClient();
   await sb.auth.signInWithPassword({ email, password });
-  redirect("/overview");
+  redirect("/matching");
 }
 
 export async function signOutAction(): Promise<void> {

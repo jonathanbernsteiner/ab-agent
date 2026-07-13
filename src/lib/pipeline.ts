@@ -7,9 +7,11 @@ import { storeDocument } from "@/lib/supabase";
 import { getSupabase } from "@/lib/supabase";
 import { getCompanyId } from "@/lib/tenant";
 import {
+  confirmedPositions,
   findAbByHash,
   getActivePoLines,
   persistAb,
+  recomputePo,
 } from "@/lib/store";
 import type { MatchResult } from "@/lib/types";
 
@@ -94,7 +96,7 @@ export async function ingestDocument(input: IngestInput): Promise<IngestResult> 
   let bucket: MatchResult["overall_bucket"] | null = null;
   if (isAb) {
     const poLines = await getActivePoLines(extraction.po_number!);
-    match = matchAb(extraction, poLines);
+    match = matchAb(extraction, poLines, confirmedPositions(poLines));
     bucket = match.overall_bucket;
   }
 
@@ -141,9 +143,11 @@ export async function ingestDocument(input: IngestInput): Promise<IngestResult> 
     throw err;
   }
 
-  // 6) A reply/AB that resolves an overdue PO closes its chaser automatically.
+  // 6) A reply/AB that resolves an overdue PO closes its chaser automatically
+  //    and folds its confirmations onto the spine (status + promoted fields).
   if (isAb && extraction.po_number && bucket !== "no_po") {
     await closeChasersForPo(extraction.po_number);
+    await recomputePo(extraction.po_number);
   }
 
   return {

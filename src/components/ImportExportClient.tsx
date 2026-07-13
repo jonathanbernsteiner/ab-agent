@@ -26,6 +26,14 @@ interface AbResult {
   error?: string;
 }
 
+type Tab = "slp" | "ab" | "export";
+
+const TABS: { key: Tab; label: string }[] = [
+  { key: "slp", label: "Import SLP" },
+  { key: "ab", label: "Import AB Confirmation" },
+  { key: "export", label: "Export" },
+];
+
 export default function ImportExportClient({
   exportRows, importHistory, exportHistory, intakeEmail,
 }: {
@@ -35,6 +43,8 @@ export default function ImportExportClient({
   intakeEmail: string;
 }) {
   const router = useRouter();
+  const [tab, setTab] = useState<Tab>("slp");
+
   const [summary, setSummary] = useState<ImportSummary | null>(null);
   const [busy, setBusy] = useState(false);
   const [drag, setDrag] = useState(false);
@@ -96,135 +106,154 @@ export default function ImportExportClient({
         <p style={{ color: "#64748B", fontSize: 14, marginTop: 4 }}>Morning: import the SAP PO list. Evening: export confirmed dates back to SAP.</p>
       </div>
 
-      {/* ── Import ─────────────────────────────────────────────── */}
-      <SectionHeading>Import</SectionHeading>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: 18 }}>
-        {/* Import SAP order list */}
-        <Panel style={{ padding: 20 }}>
-          <h3 style={{ fontSize: 15, fontWeight: 600, margin: 0, marginBottom: 2 }}>Import SAP order list</h3>
-          <p style={{ fontSize: 12.5, color: "#64748B", margin: "0 0 12px" }}>Drop your SAP PO export — CSV or Excel, German or English format.</p>
-          <div
-            onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
-            onDragLeave={() => setDrag(false)}
-            onDrop={(e) => { e.preventDefault(); setDrag(false); const f = e.dataTransfer.files[0]; if (f) importFile(f); }}
-            onClick={() => inputRef.current?.click()}
-            style={{ border: `2px dashed ${drag ? "var(--primary)" : "#CBD5E1"}`, background: drag ? "var(--accent)" : "#fff", borderRadius: 10, padding: 28, textAlign: "center", cursor: "pointer" }}
+      {/* Tabs */}
+      <div style={{ display: "flex", gap: 4, borderBottom: "1px solid #E2E8F0" }}>
+        {TABS.map((t) => (
+          <button
+            key={t.key}
+            onClick={() => setTab(t.key)}
+            style={{
+              padding: "10px 14px", background: "transparent", border: "none", cursor: "pointer",
+              fontSize: 14, fontWeight: tab === t.key ? 700 : 500,
+              color: tab === t.key ? "#0F172A" : "#64748B",
+              borderBottom: tab === t.key ? "2px solid var(--primary)" : "2px solid transparent",
+              marginBottom: -1,
+            }}
           >
-            <input ref={inputRef} type="file" accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" style={{ display: "none" }} onChange={(e) => { const f = e.target.files?.[0]; if (f) importFile(f); }} />
-            {busy ? <Loader2 className="animate-spin" style={{ margin: "0 auto", color: "var(--primary)" }} /> : <UploadCloud size={24} style={{ margin: "0 auto", color: "var(--primary)" }} />}
-            <div style={{ fontSize: 13.5, marginTop: 8, color: "#334155" }}>Drop the SAP export here (CSV or Excel)</div>
-          </div>
-
-          {summary && (
-            <div style={{ marginTop: 14 }}>
-              {summary.error ? (
-                <div style={{ color: "var(--overdue)", fontSize: 13.5 }}>{summary.error}</div>
-              ) : (
-                <>
-                  <div style={{ fontSize: 13.5, color: "#0F172A" }}>
-                    {summary.inserted + summary.updated} lines · {summary.inserted} new · {summary.archived} closed
-                    {summary.confirmedBySap ? ` · ${summary.confirmedBySap} confirmed via SAP` : ""}
-                    {summary.externallyChanged ? ` · ${summary.externallyChanged} externally changed` : ""}
-                  </div>
-                  {summary.warnings && summary.warnings.length > 0 && (
-                    <ul style={{ margin: "8px 0 0", paddingLeft: 18, fontSize: 12.5, color: "#94A3B8" }}>
-                      {summary.warnings.map((w, i) => <li key={i}>{w}</li>)}
-                    </ul>
-                  )}
-                </>
-              )}
-            </div>
-          )}
-
-          <button onClick={() => setShowMapping((s) => !s)} style={{ marginTop: 16, display: "inline-flex", alignItems: "center", gap: 6, background: "transparent", border: "none", cursor: "pointer", color: "var(--primary)", fontSize: 13 }}>
-            <ChevronDown size={14} style={{ transform: showMapping ? "rotate(180deg)" : "none", transition: "transform .15s" }} /> Column mapping
+            {t.label}
           </button>
-          {showMapping && <div style={{ marginTop: 12 }}><MappingEditor /></div>}
-        </Panel>
-
-        {/* Import a confirmation (AB) */}
-        <Panel style={{ padding: 20 }}>
-          <h3 style={{ fontSize: 15, fontWeight: 600, margin: 0, marginBottom: 2 }}>Import a confirmation (AB)</h3>
-          <p style={{ fontSize: 12.5, color: "#64748B", margin: "0 0 12px" }}>Drop a supplier order confirmation (PDF).</p>
-          <div
-            onDragOver={(e) => { e.preventDefault(); setAbDrag(true); }}
-            onDragLeave={() => setAbDrag(false)}
-            onDrop={(e) => { e.preventDefault(); setAbDrag(false); uploadAb(Array.from(e.dataTransfer.files)); }}
-            onClick={() => abInputRef.current?.click()}
-            style={{ border: `2px dashed ${abDrag ? "var(--primary)" : "#CBD5E1"}`, background: abDrag ? "var(--accent)" : "#fff", borderRadius: 10, padding: 28, textAlign: "center", cursor: "pointer" }}
-          >
-            <input ref={abInputRef} type="file" accept=".pdf,application/pdf" multiple style={{ display: "none" }} onChange={(e) => uploadAb(Array.from(e.target.files ?? []))} />
-            {abBusy ? <Loader2 className="animate-spin" style={{ margin: "0 auto", color: "var(--primary)" }} /> : <UploadCloud size={24} style={{ margin: "0 auto", color: "var(--primary)" }} />}
-            <div style={{ fontSize: 13.5, marginTop: 8, color: "#334155" }}>Drop the confirmation PDF here</div>
-          </div>
-
-          {abResults && (
-            <div style={{ marginTop: 14, display: "flex", flexDirection: "column", gap: 8 }}>
-              {abResults.length === 0 && <div style={{ fontSize: 13, color: "#94A3B8" }}>No results.</div>}
-              {abResults.map((r, i) => (
-                <div key={i} style={{ fontSize: 12.5, color: r.error ? "var(--overdue)" : "#0F172A", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                  <StatusPill status={r.bucket ?? "pending"} />
-                  <span style={{ fontWeight: 600 }}>{r.supplier ?? "—"}</span>
-                  <span style={{ color: "#64748B" }}>PO {r.poNumber ?? "—"}</span>
-                  <span style={{ color: r.error ? "var(--overdue)" : "#64748B" }}>· {r.error ?? r.message ?? ""}</span>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <div style={{ marginTop: 14, fontSize: 12.5, color: "#94A3B8" }}>
-            Or forward confirmations by email to:{" "}
-            <span style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", color: "#334155" }}>{intakeEmail}</span>
-          </div>
-        </Panel>
+        ))}
       </div>
 
-      {/* ── Export ─────────────────────────────────────────────── */}
-      <SectionHeading>Export</SectionHeading>
-      <Panel style={{ padding: 20 }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
-          <h3 style={{ fontSize: 15, fontWeight: 600, margin: 0 }}>Export confirmations</h3>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <Button onClick={() => exportNow()} disabled={exportRows.length === 0}><Download /> Export CSV</Button>
-            <Button variant="outline" onClick={() => exportNow("xlsx")} disabled={exportRows.length === 0}><Download /> Export Excel</Button>
-          </div>
-        </div>
-        <div style={{ fontSize: 12.5, color: "#94A3B8", marginBottom: 8 }}>{exportRows.length} confirmation(s) queued</div>
-        <div style={{ maxHeight: 320, overflow: "auto" }}>
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
-            <thead><tr style={{ textAlign: "left", color: "#94A3B8" }}>
-              <th style={th}>PO</th><th style={th}>Item</th><th style={th}>Date</th><th style={th}>Source</th>
-            </tr></thead>
-            <tbody>
-              {exportRows.map((r, i) => (
-                <tr key={i} style={{ borderTop: "1px solid #EEF1F6" }}>
-                  <td style={td}>{r.po_number}</td>
-                  <td style={td}>{r.position}</td>
-                  <td style={td}>{formatEn(r.confirmed_date)}</td>
-                  <td style={td}>{r.source === "auto" ? "Auto" : "Approved"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {exportRows.length === 0 && <div style={{ padding: 24, textAlign: "center", color: "#94A3B8", fontSize: 13 }}>Nothing queued yet.</div>}
-        </div>
-      </Panel>
+      <div style={{ marginTop: 20 }}>
+        {/* ── Import SLP (SAP order list) ─────────────────────────── */}
+        {tab === "slp" && (
+          <>
+            <Panel style={{ padding: 20 }}>
+              <h3 style={{ fontSize: 15, fontWeight: 600, margin: 0, marginBottom: 2 }}>Import SAP order list</h3>
+              <p style={{ fontSize: 12.5, color: "#64748B", margin: "0 0 12px" }}>Drop your SAP PO export — CSV or Excel, German or English format.</p>
+              <div
+                onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
+                onDragLeave={() => setDrag(false)}
+                onDrop={(e) => { e.preventDefault(); setDrag(false); const f = e.dataTransfer.files[0]; if (f) importFile(f); }}
+                onClick={() => inputRef.current?.click()}
+                style={{ border: `2px dashed ${drag ? "var(--primary)" : "#CBD5E1"}`, background: drag ? "var(--accent)" : "#fff", borderRadius: 10, padding: 28, textAlign: "center", cursor: "pointer" }}
+              >
+                <input ref={inputRef} type="file" accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" style={{ display: "none" }} onChange={(e) => { const f = e.target.files?.[0]; if (f) importFile(f); }} />
+                {busy ? <Loader2 className="animate-spin" style={{ margin: "0 auto", color: "var(--primary)" }} /> : <UploadCloud size={24} style={{ margin: "0 auto", color: "var(--primary)" }} />}
+                <div style={{ fontSize: 13.5, marginTop: 8, color: "#334155" }}>Drop the SAP export here (CSV or Excel)</div>
+              </div>
 
-      {/* ── History ────────────────────────────────────────────── */}
-      <SectionHeading>History</SectionHeading>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: 18 }}>
-        <HistoryList title="Import history" rows={importHistory} />
-        <HistoryList title="Export history" rows={exportHistory} />
+              {summary && (
+                <div style={{ marginTop: 14 }}>
+                  {summary.error ? (
+                    <div style={{ color: "var(--overdue)", fontSize: 13.5 }}>{summary.error}</div>
+                  ) : (
+                    <>
+                      <div style={{ fontSize: 13.5, color: "#0F172A" }}>
+                        {summary.inserted + summary.updated} lines · {summary.inserted} new · {summary.archived} closed
+                        {summary.confirmedBySap ? ` · ${summary.confirmedBySap} confirmed via SAP` : ""}
+                        {summary.externallyChanged ? ` · ${summary.externallyChanged} externally changed` : ""}
+                      </div>
+                      {summary.warnings && summary.warnings.length > 0 && (
+                        <ul style={{ margin: "8px 0 0", paddingLeft: 18, fontSize: 12.5, color: "#94A3B8" }}>
+                          {summary.warnings.map((w, i) => <li key={i}>{w}</li>)}
+                        </ul>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+
+              <button onClick={() => setShowMapping((s) => !s)} style={{ marginTop: 16, display: "inline-flex", alignItems: "center", gap: 6, background: "transparent", border: "none", cursor: "pointer", color: "var(--primary)", fontSize: 13 }}>
+                <ChevronDown size={14} style={{ transform: showMapping ? "rotate(180deg)" : "none", transition: "transform .15s" }} /> Column mapping
+              </button>
+              {showMapping && <div style={{ marginTop: 12 }}><MappingEditor /></div>}
+            </Panel>
+
+            <div style={{ marginTop: 18 }}>
+              <HistoryList title="Import history" rows={importHistory} />
+            </div>
+          </>
+        )}
+
+        {/* ── Import AB Confirmation ──────────────────────────────── */}
+        {tab === "ab" && (
+          <Panel style={{ padding: 20 }}>
+            <h3 style={{ fontSize: 15, fontWeight: 600, margin: 0, marginBottom: 2 }}>Import a confirmation (AB)</h3>
+            <p style={{ fontSize: 12.5, color: "#64748B", margin: "0 0 12px" }}>Drop a supplier order confirmation (PDF).</p>
+            <div
+              onDragOver={(e) => { e.preventDefault(); setAbDrag(true); }}
+              onDragLeave={() => setAbDrag(false)}
+              onDrop={(e) => { e.preventDefault(); setAbDrag(false); uploadAb(Array.from(e.dataTransfer.files)); }}
+              onClick={() => abInputRef.current?.click()}
+              style={{ border: `2px dashed ${abDrag ? "var(--primary)" : "#CBD5E1"}`, background: abDrag ? "var(--accent)" : "#fff", borderRadius: 10, padding: 28, textAlign: "center", cursor: "pointer" }}
+            >
+              <input ref={abInputRef} type="file" accept=".pdf,application/pdf" multiple style={{ display: "none" }} onChange={(e) => uploadAb(Array.from(e.target.files ?? []))} />
+              {abBusy ? <Loader2 className="animate-spin" style={{ margin: "0 auto", color: "var(--primary)" }} /> : <UploadCloud size={24} style={{ margin: "0 auto", color: "var(--primary)" }} />}
+              <div style={{ fontSize: 13.5, marginTop: 8, color: "#334155" }}>Drop the confirmation PDF here</div>
+            </div>
+
+            {abResults && (
+              <div style={{ marginTop: 14, display: "flex", flexDirection: "column", gap: 8 }}>
+                {abResults.length === 0 && <div style={{ fontSize: 13, color: "#94A3B8" }}>No results.</div>}
+                {abResults.map((r, i) => (
+                  <div key={i} style={{ fontSize: 12.5, color: r.error ? "var(--overdue)" : "#0F172A", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <StatusPill status={r.bucket ?? "pending"} />
+                    <span style={{ fontWeight: 600 }}>{r.supplier ?? "—"}</span>
+                    <span style={{ color: "#64748B" }}>PO {r.poNumber ?? "—"}</span>
+                    <span style={{ color: r.error ? "var(--overdue)" : "#64748B" }}>· {r.error ?? r.message ?? ""}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div style={{ marginTop: 14, fontSize: 12.5, color: "#94A3B8" }}>
+              Or forward confirmations by email to:{" "}
+              <span style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", color: "#334155" }}>{intakeEmail}</span>
+            </div>
+          </Panel>
+        )}
+
+        {/* ── Export ──────────────────────────────────────────────── */}
+        {tab === "export" && (
+          <>
+            <Panel style={{ padding: 20 }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
+                <h3 style={{ fontSize: 15, fontWeight: 600, margin: 0 }}>Export confirmations</h3>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <Button onClick={() => exportNow()} disabled={exportRows.length === 0}><Download /> Export CSV</Button>
+                  <Button variant="outline" onClick={() => exportNow("xlsx")} disabled={exportRows.length === 0}><Download /> Export Excel</Button>
+                </div>
+              </div>
+              <div style={{ fontSize: 12.5, color: "#94A3B8", marginBottom: 8 }}>{exportRows.length} confirmation(s) queued</div>
+              <div style={{ maxHeight: 320, overflow: "auto" }}>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
+                  <thead><tr style={{ textAlign: "left", color: "#94A3B8" }}>
+                    <th style={th}>PO</th><th style={th}>Item</th><th style={th}>Date</th><th style={th}>Source</th>
+                  </tr></thead>
+                  <tbody>
+                    {exportRows.map((r, i) => (
+                      <tr key={i} style={{ borderTop: "1px solid #EEF1F6" }}>
+                        <td style={td}>{r.po_number}</td>
+                        <td style={td}>{r.position}</td>
+                        <td style={td}>{formatEn(r.confirmed_date)}</td>
+                        <td style={td}>{r.source === "auto" ? "Auto" : "Approved"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {exportRows.length === 0 && <div style={{ padding: 24, textAlign: "center", color: "#94A3B8", fontSize: 13 }}>Nothing queued yet.</div>}
+              </div>
+            </Panel>
+
+            <div style={{ marginTop: 18 }}>
+              <HistoryList title="Export history" rows={exportHistory} />
+            </div>
+          </>
+        )}
       </div>
     </div>
-  );
-}
-
-function SectionHeading({ children }: { children: React.ReactNode }) {
-  return (
-    <h3 style={{ fontSize: 13, fontWeight: 700, letterSpacing: 0.4, textTransform: "uppercase", color: "#64748B", margin: "28px 0 12px" }}>
-      {children}
-    </h3>
   );
 }
 

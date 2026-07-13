@@ -31,7 +31,6 @@ export async function updateCompanyAction(_p: ActionResult, form: FormData): Pro
   if (session.profile.role !== "owner") return { error: "Nur der Inhaber darf die Firma bearbeiten." };
   await updateCompany(session.company.id, {
     name: String(form.get("name") ?? session.company.name),
-    intake_email: String(form.get("intake_email") ?? ""),
   });
   const overdue = Number(form.get("overdue_days"));
   const level2 = Number(form.get("level2_days"));

@@ -77,7 +77,14 @@ function resolvePoLine(
   return free[index] ?? null;
 }
 
-export function matchAb(extraction: Extraction, poLines: PoLine[]): MatchResult {
+export function matchAb(
+  extraction: Extraction,
+  poLines: PoLine[],
+  // PO position numbers that already carried a confirmation before this AB. A
+  // fresh confirmation for such a line is flagged `superseded` so it re-enters
+  // review instead of silently overwriting the prior one.
+  alreadyConfirmed: Set<number> = new Set(),
+): MatchResult {
   // No PO number, no matching PO lines, or not an order confirmation.
   if (
     !extraction.is_order_confirmation ||
@@ -110,6 +117,13 @@ export function matchAb(extraction: Extraction, poLines: PoLine[]): MatchResult 
         type: "extra_position",
         severity: "warn",
         human: `Position ${ep.position ?? i + 1} ohne passende Bestellzeile`,
+      });
+    } else if (po.position != null && alreadyConfirmed.has(po.position)) {
+      findings.push({
+        type: "superseded",
+        severity: "warn",
+        human: `Ersetzt eine frühere Bestätigung für Position ${po.position}`,
+        detail: { position: po.position },
       });
     }
 

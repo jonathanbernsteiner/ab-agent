@@ -1,7 +1,32 @@
 // Shared domain types for the AB Agent.
 
 export type Bucket = "match" | "deviation" | "no_po";
-export type PoStatus = "open" | "confirmed" | "archived" | "externally_changed";
+
+// ── Line-grain "Matching" spine status ──────────────────────────────────────
+// Stored on the pos line (the sole writer is recomputeLineState in store.ts):
+export type MatchStatus =
+  | "awaiting" // ordered, no confirmation yet
+  | "to_review" // a confirmation deviates and no one has decided
+  | "confirmed" // clean auto-match, accepted deviation, or SAP-confirmed
+  | "externally_changed" // SAP overwrote the date the tool wrote
+  | "archived"; // dropped out of the SAP import (kept, never deleted)
+
+// Effective status shown in the UI — the two extra values are derived at read
+// time, never stored: `overdue` = awaiting + past grace + not snoozed;
+// `exported` = confirmed + exported_at set.
+export type EffectiveStatus = MatchStatus | "overdue" | "exported";
+
+// Whether a line needs a human — a pure function of the effective status.
+export function needsHuman(status: EffectiveStatus): boolean {
+  return (
+    status === "to_review" ||
+    status === "overdue" ||
+    status === "externally_changed"
+  );
+}
+
+// Retained alias — `pos.status` now carries MatchStatus values.
+export type PoStatus = MatchStatus;
 
 // ── SAP purchase-order line ────────────────────────────────────────────────
 export interface PoLine {
@@ -20,6 +45,13 @@ export interface PoLine {
   confirmed_source?: string | null;
   external_confirmed_date?: string | null;
   status?: PoStatus;
+  // Promoted confirmation facts (materialized by recomputeLineState).
+  confirmed_qty?: number | null;
+  confirmed_price?: number | null;
+  findings?: Finding[]; // unresolved deviations on this line (empty once clean/accepted)
+  findings_summary?: string | null; // one-line English summary for the table cell
+  source_ab_id?: string | null; // the AB that set the current confirmation
+  exported_at?: string | null; // set when written to the SAP evening CSV
 }
 
 // ── Extraction output (the model's structured read of one document) ─────────
@@ -65,7 +97,8 @@ export type FindingType =
   | "unconfirmed_date"
   | "unconfirmed_line"
   | "no_po_line"
-  | "extra_position";
+  | "extra_position"
+  | "superseded"; // a newer AB replaced an already-confirmed line
 
 export interface Finding {
   type: FindingType;

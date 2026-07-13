@@ -45,9 +45,8 @@ export default function Sidebar() {
       style={{ backgroundColor: "var(--rail)", width: 56 }}
       className="fixed top-0 left-0 h-screen flex flex-col z-40"
     >
-      {/* Logo */}
-      <Link
-        href="/overview"
+      {/* Logo — not a link; purely decorative */}
+      <div
         className="flex items-center justify-center"
         style={{ paddingTop: 12, paddingBottom: 16 }}
       >
@@ -59,7 +58,7 @@ export default function Sidebar() {
             d
           </span>
         </div>
-      </Link>
+      </div>
 
       {/* Nav items */}
       <nav className="flex-1 flex flex-col items-center" style={{ paddingTop: 4 }}>

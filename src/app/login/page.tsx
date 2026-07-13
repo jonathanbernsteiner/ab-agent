@@ -7,7 +7,7 @@ import { signInAction, type AuthResult } from "@/lib/auth/actions";
 
 function LoginForm() {
   const [state, action, pending] = useActionState<AuthResult, FormData>(signInAction, {});
-  const next = useSearchParams().get("next") ?? "/overview";
+  const next = useSearchParams().get("next") ?? "/matching";
 
   return (
     <form action={action} style={cardStyle}>

@@ -37,7 +37,7 @@ test("day-1 import inserts every line and marks SAP-confirmed lines", async () =
 
   const hart = await getActivePoLines("4500112901");
   assert.equal(hart.length, 1);
-  assert.equal(hart[0].status, "open");
+  assert.equal(hart[0].status, "awaiting");
 });
 
 test("an accepted deviation survives a re-import and is not resurrected", async () => {
@@ -83,7 +83,7 @@ test("a PO that SAP confirms overnight drops off the active queue", async () => 
   // Day 1: 4500112873 is open and awaiting confirmation.
   let lines = await getActivePoLines("4500112873");
   assert.equal(lines.length, 2);
-  assert.ok(lines.every((l) => l.status === "open"));
+  assert.ok(lines.every((l) => l.status === "awaiting"));
 
   await importDay("open_POs_export_day2.csv");
 

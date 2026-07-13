@@ -46,7 +46,7 @@ export async function middleware(request: NextRequest) {
 
   if (user && (path === "/login" || path === "/signup")) {
     const url = request.nextUrl.clone();
-    url.pathname = "/overview";
+    url.pathname = "/matching";
     url.search = "";
     return NextResponse.redirect(url);
   }
