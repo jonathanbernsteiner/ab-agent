@@ -17,10 +17,17 @@ function required(name: string): string {
 // secret — so it lives here, not in .env.local. Change it in one place.
 export const ANTHROPIC_MODEL = "claude-opus-4-8";
 
+// Mailbox triage classifier. When the scan loop reads EVERY inbound message we
+// can't afford the extraction model (Opus) on newsletters — this cheap, fast
+// model answers the single yes/no "is this an order confirmation?" gate before
+// anything reaches ANTHROPIC_MODEL. Also a code-level choice.
+export const CLASSIFIER_MODEL = "claude-haiku-4-5-20251001";
+
 export const config = {
   anthropic: {
     apiKey: () => required("ANTHROPIC_API_KEY"),
     model: () => ANTHROPIC_MODEL,
+    classifierModel: () => CLASSIFIER_MODEL,
   },
   supabase: {
     url: () => required("NEXT_PUBLIC_SUPABASE_URL"),
@@ -28,6 +35,9 @@ export const config = {
     bucket: () => process.env.SUPABASE_STORAGE_BUCKET || "ab-documents",
   },
   inboundSecret: () => process.env.INBOUND_WEBHOOK_SECRET || "",
+  // Guards the mailbox poll cron (/api/mail/poll), same fail-closed posture as
+  // the inbound webhook: no secret set → the endpoint refuses to run.
+  mailPollSecret: () => process.env.MAIL_POLL_SECRET || "",
   seedToken: () => process.env.SEED_TOKEN || "",
   // Read-only intake address shown in the UI (where suppliers forward ABs).
   intakeEmail: () => process.env.INTAKE_EMAIL || "ab-intake@example.com",

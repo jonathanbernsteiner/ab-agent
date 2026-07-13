@@ -1,7 +1,7 @@
 "use client";
 
 import { useActionState, useState } from "react";
-import { User, Building2, Users, Table2, Check, Loader2, Trash2 } from "lucide-react";
+import { User, Building2, Users, Table2, Check, Loader2, Trash2, Plug, Mail, Inbox } from "lucide-react";
 import { Panel } from "@/components/ui/panel";
 import { Button } from "@/components/ui/button";
 import MappingEditor from "@/components/MappingEditor";
@@ -14,23 +14,50 @@ import {
   type Member,
 } from "@/lib/auth/settings-actions";
 
+export interface IntegrationProps {
+  intakeEmail: string;
+  providers: { id: string; label: string; connectable: boolean }[];
+  accounts: {
+    id: string;
+    provider: string;
+    externalEmail: string | null;
+    status: string;
+    lastPolledAt: string | null;
+    lastError: string | null;
+  }[];
+  activity: {
+    id: string;
+    provider: string;
+    from: string | null;
+    subject: string | null;
+    decision: string;
+    reason: string | null;
+    confidence: string | null;
+    abId: string | null;
+    createdAt: string;
+  }[];
+  stats: { total: number; ingested: number; skipped: number };
+}
+
 interface Props {
   profile: { name: string | null; email: string | null; role: string };
   company: { name: string; intakeEmail: string | null; overdueDays: number; level2Days: number };
   members: Member[];
   isOwner: boolean;
+  integration: IntegrationProps;
 }
 
-type Section = "profile" | "company" | "team" | "mapping";
+type Section = "profile" | "company" | "team" | "integrations" | "mapping";
 
 const SECTIONS: { key: Section; label: string; icon: React.ReactNode }[] = [
   { key: "profile", label: "Profile", icon: <User size={16} /> },
   { key: "company", label: "Company", icon: <Building2 size={16} /> },
   { key: "team", label: "Team", icon: <Users size={16} /> },
+  { key: "integrations", label: "Integrations", icon: <Plug size={16} /> },
   { key: "mapping", label: "SAP mapping", icon: <Table2 size={16} /> },
 ];
 
-export default function SettingsClient({ profile, company, members, isOwner }: Props) {
+export default function SettingsClient({ profile, company, members, isOwner, integration }: Props) {
   const [section, setSection] = useState<Section>("profile");
 
   return (
@@ -73,6 +100,7 @@ export default function SettingsClient({ profile, company, members, isOwner }: P
         {section === "profile" && <ProfileSection profile={profile} />}
         {section === "company" && <CompanySection company={company} isOwner={isOwner} />}
         {section === "team" && <TeamSection members={members} isOwner={isOwner} />}
+        {section === "integrations" && <IntegrationsSection integration={integration} isOwner={isOwner} />}
         {section === "mapping" && (
           <>
             <h2 style={h2}>SAP column mapping</h2>
@@ -214,6 +242,119 @@ function TeamSection({ members, isOwner }: { members: Member[]; isOwner: boolean
       )}
     </>
   );
+}
+
+function IntegrationsSection({ integration, isOwner }: { integration: IntegrationProps; isOwner: boolean }) {
+  const { intakeEmail, providers, accounts, activity, stats } = integration;
+  const connected = accounts.filter((a) => a.status === "connected");
+
+  return (
+    <>
+      <h2 style={h2}>Integrations</h2>
+      <p style={sub}>
+        Connect a mailbox and AB Agent reads every incoming email the moment it arrives, decides whether
+        it&apos;s an order confirmation, and only runs the full extraction on the ones that are —
+        everything else is skipped and logged.
+      </p>
+
+      {/* Email connection */}
+      <div style={{ display: "flex", alignItems: "center", gap: 8, margin: "6px 0 12px" }}>
+        <Mail size={16} color="#3D38FF" />
+        <h3 style={{ fontSize: 15, fontWeight: 600, margin: 0 }}>Email</h3>
+      </div>
+
+      {connected.length > 0 ? (
+        <Panel style={{ padding: 0, maxWidth: 620, overflow: "hidden", marginBottom: 16 }}>
+          {connected.map((a, i) => (
+            <div key={a.id} style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 16px", borderTop: i === 0 ? "none" : "1px solid #EEF1F6" }}>
+              <div style={{ flex: 1 }}>
+                <div style={{ fontSize: 14, fontWeight: 500, color: "#0F172A" }}>{a.externalEmail ?? a.provider}</div>
+                <div style={{ fontSize: 12, color: "#94A3B8" }}>
+                  {a.provider} · last read {a.lastPolledAt ? new Date(a.lastPolledAt).toLocaleString() : "—"}
+                </div>
+              </div>
+              <span style={badge("#16A34A", "#DCFCE7")}>Connected</span>
+            </div>
+          ))}
+        </Panel>
+      ) : (
+        <Panel style={{ padding: 20, maxWidth: 620, marginBottom: 16 }}>
+          <div style={{ fontSize: 13, color: "#64748B", marginBottom: 14 }}>
+            No mailbox connected yet. When connected, delivery is <strong>event-triggered</strong> — each
+            new email is read in real time, not on a schedule.
+          </div>
+          <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+            {providers.map((p) => (
+              <div key={p.id} style={{ flex: "1 1 220px", border: "1px solid #E2E8F0", borderRadius: 10, padding: 14 }}>
+                <div style={{ fontSize: 14, fontWeight: 600, color: "#0F172A", marginBottom: 8 }}>{p.label}</div>
+                <Button size="sm" disabled title={p.connectable ? undefined : "Coming soon"}>
+                  Connect
+                </Button>
+                {!p.connectable && <span style={{ ...badge("#64748B", "#F1F5F9"), marginLeft: 8 }}>On the roadmap</span>}
+              </div>
+            ))}
+          </div>
+        </Panel>
+      )}
+
+      {/* Works today: forwarding */}
+      <Panel style={{ padding: 16, maxWidth: 620, marginBottom: 26, background: "#F8FAFF", borderColor: "#E0E7FF" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
+          <Inbox size={15} color="#3D38FF" />
+          <strong style={{ fontSize: 13, color: "#0F172A" }}>Works today — forward confirmations here</strong>
+        </div>
+        <div style={{ fontSize: 13, color: "#475569", marginBottom: 8 }}>
+          Until a mailbox is connected, have suppliers (or a mail rule) forward ABs to your intake address.
+          They run through the exact same pipeline.
+        </div>
+        <code style={{ fontFamily: "var(--font-jetbrains-mono, monospace)", fontSize: 13, background: "#fff", border: "1px solid #E2E8F0", borderRadius: 6, padding: "6px 10px", display: "inline-block", color: "#0F172A" }}>
+          {intakeEmail}
+        </code>
+      </Panel>
+
+      {/* Activity log */}
+      <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", maxWidth: 620, marginBottom: 10 }}>
+        <h3 style={{ fontSize: 15, fontWeight: 600, margin: 0 }}>Recent mail activity</h3>
+        <span style={{ fontSize: 12, color: "#94A3B8" }}>
+          {stats.total} scanned · {stats.ingested} processed · {stats.skipped} skipped
+        </span>
+      </div>
+
+      {activity.length === 0 ? (
+        <Panel style={{ padding: 24, maxWidth: 620, textAlign: "center", color: "#94A3B8", fontSize: 13 }}>
+          No mail scanned yet. Once a mailbox is connected, every message it reads — and whether it was
+          processed or skipped — appears here.
+        </Panel>
+      ) : (
+        <Panel style={{ padding: 0, maxWidth: 620, overflow: "hidden" }}>
+          {activity.map((e, i) => (
+            <div key={e.id} style={{ display: "flex", alignItems: "flex-start", gap: 12, padding: "11px 16px", borderTop: i === 0 ? "none" : "1px solid #EEF1F6" }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontSize: 13, fontWeight: 500, color: "#0F172A", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {e.subject || "(no subject)"}
+                </div>
+                <div style={{ fontSize: 12, color: "#94A3B8", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {e.from || "unknown sender"}{e.reason ? ` — ${e.reason}` : ""}
+                </div>
+              </div>
+              <DecisionBadge decision={e.decision} />
+            </div>
+          ))}
+        </Panel>
+      )}
+      {!isOwner && <p style={{ ...sub, marginTop: 14 }}>Only the owner can connect a mailbox.</p>}
+    </>
+  );
+}
+
+function DecisionBadge({ decision }: { decision: string }) {
+  if (decision === "ingested") return <span style={badge("#16A34A", "#DCFCE7")}>Processed</span>;
+  if (decision === "error") return <span style={badge("#DC2626", "#FEE2E2")}>Error</span>;
+  return <span style={badge("#64748B", "#F1F5F9")}>Skipped</span>;
+}
+
+function badge(color: string, bg: string): React.CSSProperties {
+  return { fontSize: 11, fontWeight: 600, color, background: bg, borderRadius: 999, padding: "2px 9px", whiteSpace: "nowrap" };
 }
 
 function SaveButton({ pending, ok }: { pending: boolean; ok?: boolean }) {

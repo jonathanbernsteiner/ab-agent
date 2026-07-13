@@ -65,9 +65,11 @@ scripts/                seed.ts (drives /api/seed)
    `SUPABASE_SERVICE_ROLE_KEY` (service-role key is server-only — it bypasses
    RLS and is never sent to the browser). The Vercel↔Supabase integration also
    provisions `NEXT_PUBLIC_SUPABASE_ANON_KEY` and `DATABASE_URL`. Optional:
-   `SUPABASE_STORAGE_BUCKET`, `INBOUND_WEBHOOK_SECRET`, `SEED_TOKEN`,
-   `SEED_BASE_URL`. The extraction model is a code-level constant
-   (`src/lib/config.ts` → `ANTHROPIC_MODEL`), not an env var.
+   `SUPABASE_STORAGE_BUCKET`, `INBOUND_WEBHOOK_SECRET`, `MAIL_POLL_SECRET`
+   (guards the mailbox poll/push routes), `SEED_TOKEN`, `SEED_BASE_URL`. The
+   extraction model (`ANTHROPIC_MODEL`) and the cheap mailbox-triage classifier
+   (`CLASSIFIER_MODEL`, Haiku) are code-level constants in `src/lib/config.ts`,
+   not env vars.
 3. **Database** — apply both migrations in the Supabase SQL editor (or `supabase db push`):
    ```
    supabase/migrations/0001_init.sql          # core schema
@@ -230,6 +232,33 @@ address (`companies.intake_email`). Two endpoints stay outside the session:
 
 **Demo login** (after `npm run seed`): `demo@example.com` / `example-password`
 (override the password with `SEED_DEMO_PASSWORD`).
+
+## Mailbox integration (auto-triage)
+
+Beyond the forward-to-intake webhook, AB Agent can read a connected mailbox and
+triage **every** incoming message. The one piece not built is the OAuth
+connection to a provider — everything else is in place behind a clean seam
+(`src/lib/mail/`):
+
+- **Two ingestion modes, one processor** (`mail/process.ts`). `forwarded` (the
+  `/api/inbound` webhook — a human chose it) ingests + logs. `scanned` (a
+  connected mailbox reading everything) runs a **free deterministic prefilter**
+  then a **cheap classifier** (`CLASSIFIER_MODEL`, Haiku) before ever spending
+  the Opus extraction — so newsletters cost nothing.
+- **Event-triggered first** (`POST /api/mail/push`). A provider push
+  (Gmail Pub/Sub, Graph subscription) fires this the moment mail arrives; it
+  pulls that account's delta and processes it immediately. `POST/GET
+  /api/mail/poll` (Vercel cron, every 10 min) is the reconciliation safety-net.
+- **Audit log** (`mail_events`). Every message the loop sees is recorded with its
+  decision (processed / skipped-by-prefilter / skipped-by-classifier / error) and
+  the reason — a missed AB in a watched mailbox is on us, so skips are visible in
+  **Settings → Integrations**.
+- **The OAuth seam** (`mail/providers.ts`). Implement `listNewMessages()` for the
+  `gmail` / `microsoft` stub and flip `connectable = true`; nothing downstream
+  changes. Both poll and push routes fail closed unless `MAIL_POLL_SECRET` is set.
+
+Migration: `supabase/migrations/0005_mail_integration.sql` (`mail_accounts`,
+`mail_events`). Inert until a mailbox is connected.
 
 ## Out of scope (v1 — roadmap)
 

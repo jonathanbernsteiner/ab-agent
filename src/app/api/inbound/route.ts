@@ -1,17 +1,18 @@
 import { NextResponse } from "next/server";
-import { ingestDocument } from "@/lib/pipeline";
-import { config, MAX_UPLOAD_BYTES } from "@/lib/config";
-import type { IngestResult } from "@/lib/pipeline";
+import { config } from "@/lib/config";
 import { resolveCompanyByIntake } from "@/lib/auth/guard";
 import { runWithCompany } from "@/lib/tenant";
+import { processMailMessage } from "@/lib/mail/process";
+import type { MailAttachment, MailMessage } from "@/lib/mail/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-// Inbound email webhook (Resend / Postmark shape). Attachments are extracted as
-// PDFs; a body-only email is extracted from its text. Same pipeline as upload,
-// so replies that contain the AB close the loop automatically.
+// Inbound email webhook (Resend / Postmark shape). A human forwarded this AB to
+// the intake address, so it runs in `forwarded` triage mode: no classifier, ingest
+// and log. Same pipeline as upload, so a reply that contains the AB closes the
+// loop automatically. Machine-scanned mailboxes take the pull path in mail/loop.ts.
 interface InboundAttachment {
   filename?: string;
   contentType?: string;
@@ -32,6 +33,9 @@ interface InboundPayload {
   To?: string;
   recipient?: string;
   OriginalRecipient?: string;
+  MessageID?: string;
+  MessageId?: string;
+  messageId?: string;
   attachments?: InboundAttachment[];
   Attachments?: Array<{ Name?: string; ContentType?: string; Content?: string }>;
 }
@@ -64,8 +68,8 @@ export async function POST(req: Request) {
   const subject = payload.subject ?? payload.Subject ?? null;
   const text = payload.text ?? payload.TextBody ?? stripHtml(payload.html ?? payload.HtmlBody);
 
-  // Normalize attachments across providers.
-  const attachments: { filename: string; contentType: string; base64: string }[] = [];
+  // Normalize attachments across providers into the shared MailMessage shape.
+  const attachments: MailAttachment[] = [];
   for (const a of payload.attachments ?? []) {
     const b64 = a.content ?? a.contentBase64;
     if (b64) attachments.push({ filename: a.filename ?? "anhang.pdf", contentType: a.contentType ?? "application/pdf", base64: b64 });
@@ -73,10 +77,6 @@ export async function POST(req: Request) {
   for (const a of payload.Attachments ?? []) {
     if (a.Content) attachments.push({ filename: a.Name ?? "anhang.pdf", contentType: a.ContentType ?? "application/pdf", base64: a.Content });
   }
-
-  const pdfAttachments = attachments.filter(
-    (a) => a.contentType.includes("pdf") || a.filename.toLowerCase().endsWith(".pdf"),
-  );
 
   // Route the email to a tenant by its recipient (intake) address.
   const companyId = await resolveCompanyByIntake([
@@ -92,44 +92,25 @@ export async function POST(req: Request) {
     );
   }
 
-  const sourceMeta = { from, subject };
-  const results: IngestResult[] = [];
+  const message: MailMessage = {
+    externalId:
+      payload.MessageID ?? payload.MessageId ?? payload.messageId ?? synthId(from, subject, text),
+    from,
+    subject,
+    text: text || null,
+    attachments,
+  };
+
+  // Nothing to work with → acknowledge without spending the pipeline.
+  if (attachments.length === 0 && !(text && text.trim())) {
+    return NextResponse.json({ ok: true, skipped: "Leere E-Mail ohne Anhang." });
+  }
 
   try {
-    const outcome = await runWithCompany(companyId, async () => {
-      if (pdfAttachments.length > 0) {
-        for (const a of pdfAttachments) {
-          const bytes = Buffer.from(a.base64, "base64");
-          if (bytes.byteLength > MAX_UPLOAD_BYTES) continue;
-          results.push(
-            await ingestDocument({
-              bytes: new Uint8Array(bytes),
-              filename: a.filename,
-              mimeType: a.contentType,
-              source: "email",
-              sourceMeta,
-            }),
-          );
-        }
-        return null;
-      } else if (text && text.trim()) {
-        results.push(
-          await ingestDocument({
-            bodyText: `${subject ? subject + "\n\n" : ""}${text}`,
-            filename: null,
-            source: "email",
-            sourceMeta,
-          }),
-        );
-        return null;
-      }
-      return "empty";
-    });
-
-    if (outcome === "empty") {
-      return NextResponse.json({ ok: true, skipped: "Leere E-Mail ohne Anhang." });
-    }
-    return NextResponse.json({ ok: true, results });
+    const outcome = await runWithCompany(companyId, () =>
+      processMailMessage({ message, provider: "manual", mode: "forwarded", accountId: null }),
+    );
+    return NextResponse.json({ ok: true, decision: outcome.decision, results: outcome.results });
   } catch (err) {
     console.error("[inbound]", err);
     return NextResponse.json(
@@ -137,6 +118,13 @@ export async function POST(req: Request) {
       { status: 500 },
     );
   }
+}
+
+// Fallback message id when the provider gives none. Deterministic (no clock/rng)
+// so a retimed retry of the same mail collides on the audit unique-index rather
+// than logging twice; the pipeline's content-hash dedupe still owns real dedupe.
+function synthId(from: string | null, subject: string | null, text: string): string {
+  return `syn:${(from ?? "").toLowerCase()}|${subject ?? ""}|${text.length}`;
 }
 
 function stripHtml(html?: string): string {
