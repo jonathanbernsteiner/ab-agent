@@ -57,6 +57,7 @@ export default function MatchingClient({
 }) {
   const router = useRouter();
   const [tab, setTab] = useState<MatchTab>(initialTab);
+  const [queue, setQueue] = useState<MatchQueue | "all">("all");
   const [q, setQ] = useState("");
   const [supplier, setSupplier] = useState("");
   const [status, setStatus] = useState(initialStatus);
@@ -171,25 +172,59 @@ export default function MatchingClient({
       </div>
 
       {tab === "inbox" ? (
-        <div style={{ marginTop: 6 }}>
-          {QUEUES.map((queue) => {
-            const cards = data.cards.filter((c) => c.queue === queue.key);
-            if (cards.length === 0) return null;
+        <div style={{ marginTop: 14 }}>
+          {/* Queue filter pills: All + non-empty queues, in work order. */}
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            {[{ key: "all" as MatchQueue | "all", title: "All", hint: null as string | null, count: data.counts.inbox }]
+              .concat(
+                QUEUES.map((qd) => ({
+                  key: qd.key as MatchQueue | "all",
+                  title: qd.title,
+                  hint: qd.hint as string | null,
+                  count: data.cards.filter((c) => c.queue === qd.key).length,
+                })).filter((qd) => qd.count > 0),
+              )
+              .map((qd) => {
+                const active = queue === qd.key;
+                return (
+                  <button
+                    key={qd.key}
+                    onClick={() => setQueue(qd.key)}
+                    style={{
+                      display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer",
+                      border: active ? "1px solid var(--primary)" : "1px solid #E2E8F0",
+                      background: active ? "#EEEDFF" : "#fff",
+                      color: active ? "var(--primary)" : "#334155",
+                      borderRadius: 999, padding: "6px 14px", fontSize: 13, fontWeight: 600,
+                    }}
+                  >
+                    {qd.title}
+                    <span style={{ fontWeight: 500, color: active ? "var(--primary)" : "#94A3B8" }}>{qd.count}</span>
+                  </button>
+                );
+              })}
+          </div>
+
+          {(() => {
+            const activeQueue = QUEUES.find((qd) => qd.key === queue);
+            const queueRank = (c: PoCard) => QUEUES.findIndex((qd) => qd.key === c.queue);
+            const cards = data.cards
+              .filter((c) => (queue === "all" ? c.queue !== null : c.queue === queue))
+              .sort((a, b) => queueRank(a) - queueRank(b));
             return (
-              <div key={queue.key} style={{ marginTop: 18 }}>
-                <div style={{ fontSize: 12, fontWeight: 700, color: "#94A3B8", textTransform: "uppercase", letterSpacing: 0.6 }}>
-                  {queue.title} ({cards.length})
-                  <span style={{ fontWeight: 500, textTransform: "none", letterSpacing: 0, marginLeft: 8 }}>— {queue.hint}</span>
-                </div>
-                <CardTable cards={cards} onOpen={open} style={{ marginTop: 8 }} />
-              </div>
+              <>
+                {activeQueue && cards.length > 0 && (
+                  <div style={{ marginTop: 14, fontSize: 13, color: "#64748B" }}>{activeQueue.hint}</div>
+                )}
+                <CardTable cards={cards} onOpen={open} style={{ marginTop: activeQueue ? 6 : 14 }} />
+                {cards.length === 0 && (
+                  <div style={{ padding: 48, textAlign: "center", color: "#94A3B8", fontSize: 14 }}>
+                    {data.counts.inbox === 0 ? "All clear — nothing needs you." : "Nothing in this queue."}
+                  </div>
+                )}
+              </>
             );
-          })}
-          {data.counts.inbox === 0 && (
-            <div style={{ padding: 48, textAlign: "center", color: "#94A3B8", fontSize: 14 }}>
-              All clear — nothing needs you.
-            </div>
-          )}
+          })()}
         </div>
       ) : (
         <>
