@@ -109,24 +109,41 @@ export interface ConnectAccountArgs {
 
 export async function upsertConnectedAccount(args: ConnectAccountArgs): Promise<void> {
   const sb = getSupabase();
-  const { error } = await sb.from("mail_accounts").upsert(
-    {
-      company_id: getCompanyId(),
-      provider: args.provider,
-      external_email: args.externalEmail,
-      status: "connected",
-      access_token: args.accessToken,
-      // A reconnect may come back without a refresh token if Google skipped the
-      // consent screen; keep whatever we get (null overwrites are acceptable —
-      // prompt=consent makes this rare).
-      refresh_token: args.refreshToken,
-      token_expires_at: args.tokenExpiresAt,
-      cursor: args.cursor,
-      last_error: null,
-      updated_at: new Date().toISOString(),
-    },
-    { onConflict: "company_id,provider,external_email" },
-  );
+  const companyId = getCompanyId();
+  const fields = {
+    status: "connected",
+    access_token: args.accessToken,
+    // A reconnect may come back without a refresh token if Google skipped the
+    // consent screen; keep whatever we get (null overwrites are acceptable —
+    // prompt=consent makes this rare).
+    refresh_token: args.refreshToken,
+    token_expires_at: args.tokenExpiresAt,
+    cursor: args.cursor,
+    last_error: null,
+    updated_at: new Date().toISOString(),
+  };
+
+  // Select-then-write instead of ON CONFLICT: the uniqueness on
+  // (company, provider, email) is an expression index (coalesce on the nullable
+  // email), which ON CONFLICT column inference can't target. Races are a
+  // non-issue — connects are a human finishing an OAuth redirect — and the
+  // index still backstops duplicates.
+  const { data: existing } = await sb
+    .from("mail_accounts")
+    .select("id")
+    .eq("company_id", companyId)
+    .eq("provider", args.provider)
+    .eq("external_email", args.externalEmail)
+    .limit(1);
+
+  const { error } = existing?.length
+    ? await sb.from("mail_accounts").update(fields).eq("id", existing[0].id).eq("company_id", companyId)
+    : await sb.from("mail_accounts").insert({
+        company_id: companyId,
+        provider: args.provider,
+        external_email: args.externalEmail,
+        ...fields,
+      });
   if (error) throw new Error(`Could not save the mailbox connection: ${error.message}`);
 }
 
