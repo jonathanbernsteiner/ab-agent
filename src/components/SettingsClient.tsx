@@ -2,7 +2,7 @@
 
 import { useActionState, useState } from "react";
 import { useRouter } from "next/navigation";
-import { User, Building2, Users, Check, Loader2, Trash2, Plug, Mail, Unplug } from "lucide-react";
+import { User, Building2, Users, Check, Loader2, Trash2, Plug, Mail, Unplug, RefreshCw } from "lucide-react";
 import { Panel } from "@/components/ui/panel";
 import { Button } from "@/components/ui/button";
 import { APP_TIMEZONE } from "@/lib/dates";
@@ -244,6 +244,36 @@ function IntegrationsSection({ integration, isOwner, notice }: { integration: In
   const router = useRouter();
   const active = accounts.filter((a) => a.status === "connected" || a.status === "error");
   const [busy, setBusy] = useState<string | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  const [syncNote, setSyncNote] = useState<string | null>(null);
+
+  async function syncNow() {
+    setSyncing(true);
+    setSyncNote(null);
+    try {
+      const res = await fetch("/api/mail/sync", { method: "POST" });
+      const data = (await res.json()) as { summaries?: { fetched: number; ingested: number; error?: string }[]; error?: string };
+      if (!res.ok) {
+        setSyncNote(data.error ?? "Sync failed.");
+      } else {
+        const fetched = (data.summaries ?? []).reduce((n, s) => n + s.fetched, 0);
+        const ingested = (data.summaries ?? []).reduce((n, s) => n + s.ingested, 0);
+        const failed = (data.summaries ?? []).some((s) => s.error);
+        setSyncNote(
+          failed
+            ? "Sync failed — see the mailbox status below."
+            : fetched === 0
+              ? "Synced — no new mail."
+              : `Synced — ${fetched} new email${fetched === 1 ? "" : "s"} read, ${ingested} order${ingested === 1 ? "" : "s"} picked up.`,
+        );
+      }
+      router.refresh();
+    } catch {
+      setSyncNote("Sync failed.");
+    } finally {
+      setSyncing(false);
+    }
+  }
 
   async function disconnect(accountId: string) {
     setBusy(accountId);
@@ -315,7 +345,13 @@ function IntegrationsSection({ integration, isOwner, notice }: { integration: In
                   )}
                 </>
               ) : (
-                <span style={badge("#16A34A", "#DCFCE7")}>Connected</span>
+                <>
+                  <span style={badge("#16A34A", "#DCFCE7")}>Connected</span>
+                  <Button size="sm" variant="outline" onClick={syncNow} disabled={syncing || busy !== null} title="Read new mail now instead of waiting for the next scheduled scan">
+                    {syncing ? <Loader2 className="animate-spin" size={13} /> : <RefreshCw size={13} />}
+                    Sync now
+                  </Button>
+                </>
               )}
               {isOwner && (
                 <Button size="sm" variant="ghost" onClick={() => disconnect(a.id)} disabled={busy !== null} title="Disconnect">
@@ -324,6 +360,11 @@ function IntegrationsSection({ integration, isOwner, notice }: { integration: In
               )}
             </div>
           ))}
+          {syncNote && (
+            <div style={{ padding: "8px 16px", borderTop: "1px solid #EEF1F6", fontSize: 12, color: syncNote.startsWith("Sync failed") ? "#DC2626" : "#64748B" }}>
+              {syncNote}
+            </div>
+          )}
         </Panel>
       ) : (
         <Panel style={{ padding: 20, maxWidth: 620, marginBottom: 16 }}>
