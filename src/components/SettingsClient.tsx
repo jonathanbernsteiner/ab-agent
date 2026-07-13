@@ -14,8 +14,8 @@ import {
   deleteContactAction,
   setDefaultContactAction,
   type ActionResult,
-  type Member,
 } from "@/lib/auth/settings-actions";
+import type { Member } from "@/lib/auth/team";
 
 export interface IntegrationProps {
   providers: { id: string; label: string; connectable: boolean }[];

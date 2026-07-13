@@ -7,7 +7,6 @@ import {
   removeMember,
   updateCompany,
   updateProfileName,
-  type Member,
 } from "@/lib/auth/team";
 import { runWithCompany } from "@/lib/tenant";
 import { saveDeadlines } from "@/lib/settings";
@@ -102,4 +101,7 @@ export async function setDefaultContactAction(_p: ActionResult, form: FormData):
   return { ok: true };
 }
 
-export type { Member };
+// No type re-exports here: in a "use server" module every export becomes a
+// registered action at runtime, so `export type { Member }` compiles into a
+// re-export of a value that was erased — ReferenceError on module evaluation.
+// Import Member from "@/lib/auth/team" instead.
