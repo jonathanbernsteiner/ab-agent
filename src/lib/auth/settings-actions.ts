@@ -81,7 +81,7 @@ export async function addContactAction(_p: ActionResult, form: FormData): Promis
   await runWithCompany(session.company.id, () =>
     addContact({ supplier, email, name: String(form.get("name") ?? "").trim() || null }),
   );
-  revalidatePath("/settings");
+  revalidatePath("/contacts");
   return { ok: true };
 }
 
@@ -89,7 +89,7 @@ export async function deleteContactAction(_p: ActionResult, form: FormData): Pro
   const session = await getSession();
   if (!session) return { error: "Nicht angemeldet." };
   await runWithCompany(session.company.id, () => deleteContact(String(form.get("id") ?? "")));
-  revalidatePath("/settings");
+  revalidatePath("/contacts");
   return { ok: true };
 }
 
@@ -97,7 +97,7 @@ export async function setDefaultContactAction(_p: ActionResult, form: FormData):
   const session = await getSession();
   if (!session) return { error: "Nicht angemeldet." };
   await runWithCompany(session.company.id, () => setDefaultContact(String(form.get("id") ?? "")));
-  revalidatePath("/settings");
+  revalidatePath("/contacts");
   return { ok: true };
 }
 

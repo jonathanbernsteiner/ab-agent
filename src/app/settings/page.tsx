@@ -7,7 +7,6 @@ import { listMembers } from "@/lib/auth/team";
 import { runWithCompany } from "@/lib/tenant";
 import { getMailAccounts } from "@/lib/mail/store";
 import { allProviders } from "@/lib/mail/providers";
-import { listContacts } from "@/lib/contacts";
 
 export const dynamic = "force-dynamic";
 
@@ -31,11 +30,8 @@ export default async function SettingsPage({
 
   const members = await listMembers(session.company.id);
 
-  // Mailbox integration state (empty until a mailbox is connected) + the
-  // supplier contact book (learned from emails, editable here).
-  const [accounts, contacts] = await runWithCompany(session.company.id, () =>
-    Promise.all([getMailAccounts(), listContacts()]),
-  );
+  // Mailbox integration state (empty until a mailbox is connected).
+  const accounts = await runWithCompany(session.company.id, () => getMailAccounts());
 
   return (
     <SettingsClient
@@ -52,14 +48,6 @@ export default async function SettingsPage({
       members={members}
       isOwner={session.profile.role === "owner"}
       mailNotice={mailNotice}
-      contacts={contacts.map((c) => ({
-        id: c.id,
-        supplier: c.supplier,
-        name: c.name,
-        email: c.email,
-        isDefault: c.is_default,
-        source: c.source,
-      }))}
       integration={{
         providers: allProviders()
           .filter((p) => p.id !== "manual")

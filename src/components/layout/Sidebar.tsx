@@ -7,6 +7,7 @@ import {
   LayoutDashboard,
   Inbox,
   Package,
+  BookUser,
   ArrowLeftRight,
   Settings,
   type LucideIcon,
@@ -17,6 +18,7 @@ const iconMap: Record<string, LucideIcon> = {
   LayoutDashboard,
   Inbox,
   Package,
+  BookUser,
   ArrowLeftRight,
   Settings,
 };

@@ -2,7 +2,7 @@
 
 import { useActionState, useState } from "react";
 import { useRouter } from "next/navigation";
-import { User, Building2, Users, Check, Loader2, Trash2, Plug, Mail, Unplug, BookUser, Star } from "lucide-react";
+import { User, Building2, Users, Check, Loader2, Trash2, Plug, Mail, Unplug } from "lucide-react";
 import { Panel } from "@/components/ui/panel";
 import { Button } from "@/components/ui/button";
 import {
@@ -10,9 +10,6 @@ import {
   updateCompanyAction,
   addMemberAction,
   removeMemberAction,
-  addContactAction,
-  deleteContactAction,
-  setDefaultContactAction,
   type ActionResult,
 } from "@/lib/auth/settings-actions";
 import type { Member } from "@/lib/auth/team";
@@ -29,38 +26,27 @@ export interface IntegrationProps {
   }[];
 }
 
-export interface ContactRow {
-  id: string;
-  supplier: string;
-  name: string | null;
-  email: string;
-  isDefault: boolean;
-  source: string; // 'inbound' (from their email) | 'outbound' (you wrote them) | 'manual'
-}
-
 interface Props {
   profile: { name: string | null; email: string | null; role: string };
   company: { name: string; overdueDays: number; level2Days: number };
   members: Member[];
   isOwner: boolean;
   integration: IntegrationProps;
-  contacts: ContactRow[];
   // Set after the OAuth redirect lands back on /settings?mail=… — opens the
   // Integrations section with a success/error notice.
   mailNotice?: { kind: "connected" | "error"; reason?: string } | null;
 }
 
-type Section = "profile" | "company" | "team" | "contacts" | "integrations";
+type Section = "profile" | "company" | "team" | "integrations";
 
 const SECTIONS: { key: Section; label: string; icon: React.ReactNode }[] = [
   { key: "profile", label: "Profile", icon: <User size={16} /> },
   { key: "company", label: "Company", icon: <Building2 size={16} /> },
   { key: "team", label: "Team", icon: <Users size={16} /> },
-  { key: "contacts", label: "Contacts", icon: <BookUser size={16} /> },
   { key: "integrations", label: "Integrations", icon: <Plug size={16} /> },
 ];
 
-export default function SettingsClient({ profile, company, members, isOwner, integration, contacts, mailNotice }: Props) {
+export default function SettingsClient({ profile, company, members, isOwner, integration, mailNotice }: Props) {
   const [section, setSection] = useState<Section>(mailNotice ? "integrations" : "profile");
 
   return (
@@ -103,7 +89,6 @@ export default function SettingsClient({ profile, company, members, isOwner, int
         {section === "profile" && <ProfileSection profile={profile} />}
         {section === "company" && <CompanySection company={company} isOwner={isOwner} />}
         {section === "team" && <TeamSection members={members} isOwner={isOwner} />}
-        {section === "contacts" && <ContactsSection contacts={contacts} />}
         {section === "integrations" && <IntegrationsSection integration={integration} isOwner={isOwner} notice={mailNotice ?? null} />}
       </div>
     </div>
@@ -234,104 +219,6 @@ function TeamSection({ members, isOwner }: { members: Member[]; isOwner: boolean
           </form>
         </Panel>
       )}
-    </>
-  );
-}
-
-// Human labels for how a contact entered the book.
-const CONTACT_SOURCE: Record<string, string> = {
-  inbound: "from their email",
-  outbound: "you wrote them",
-  manual: "added by hand",
-};
-
-function ContactsSection({ contacts }: { contacts: ContactRow[] }) {
-  const [addState, addAction, adding] = useActionState<ActionResult, FormData>(addContactAction, {});
-  const [, deleteAction] = useActionState<ActionResult, FormData>(deleteContactAction, {});
-  const [, defaultAction] = useActionState<ActionResult, FormData>(setDefaultContactAction, {});
-
-  // Group by supplier for display (the list arrives sorted by supplier).
-  const groups: { supplier: string; rows: ContactRow[] }[] = [];
-  for (const c of contacts) {
-    const last = groups[groups.length - 1];
-    if (last && last.supplier === c.supplier) last.rows.push(c);
-    else groups.push({ supplier: c.supplier, rows: [c] });
-  }
-
-  return (
-    <>
-      <h2 style={h2}>Supplier contacts</h2>
-      <p style={sub}>
-        Who to email at each supplier. AB Agent learns these by itself — the sender of every incoming
-        confirmation and every address you send a chaser or pushback to is saved here. The default
-        (starred) address prefills the To: field of reminders.
-      </p>
-
-      {groups.length === 0 ? (
-        <Panel style={{ padding: 20, maxWidth: 620, fontSize: 13.5, color: "#64748B" }}>
-          No contacts yet. They appear automatically once confirmations arrive by email — or add one below.
-        </Panel>
-      ) : (
-        <Panel style={{ padding: 0, maxWidth: 620, overflow: "hidden" }}>
-          {groups.map((g) => (
-            <div key={g.supplier} style={{ borderTop: "1px solid #EEF1F6" }}>
-              <div style={{ padding: "10px 16px 2px", fontSize: 13, fontWeight: 700, color: "#0F172A" }}>{g.supplier}</div>
-              {g.rows.map((c) => (
-                <div key={c.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 16px" }}>
-                  <form action={defaultAction} style={{ display: "flex" }}>
-                    <input type="hidden" name="id" value={c.id} />
-                    <button
-                      type="submit"
-                      title={c.isDefault ? "Default contact" : "Make default"}
-                      disabled={c.isDefault}
-                      style={{ border: "none", background: "transparent", cursor: c.isDefault ? "default" : "pointer", display: "flex", color: c.isDefault ? "#F59E0B" : "#CBD5E1" }}
-                    >
-                      <Star size={15} fill={c.isDefault ? "#F59E0B" : "none"} />
-                    </button>
-                  </form>
-                  <div style={{ flex: 1 }}>
-                    <div style={{ fontSize: 13.5, color: "#0F172A" }}>
-                      {c.name ? `${c.name} · ` : ""}
-                      {c.email}
-                    </div>
-                    <div style={{ fontSize: 11.5, color: "#94A3B8" }}>{CONTACT_SOURCE[c.source] ?? c.source}</div>
-                  </div>
-                  <form action={deleteAction}>
-                    <input type="hidden" name="id" value={c.id} />
-                    <button type="submit" title="Remove" style={{ border: "none", background: "transparent", cursor: "pointer", color: "#DC2626", display: "flex" }}>
-                      <Trash2 size={15} />
-                    </button>
-                  </form>
-                </div>
-              ))}
-            </div>
-          ))}
-        </Panel>
-      )}
-
-      <Panel style={{ padding: 20, maxWidth: 620, marginTop: 18 }}>
-        <h3 style={{ fontSize: 15, fontWeight: 600, margin: 0, marginBottom: 12 }}>Add a contact</h3>
-        <form action={addAction}>
-          <div style={{ display: "flex", gap: 12 }}>
-            <div style={{ flex: 1.2 }}>
-              <label style={label}>Supplier</label>
-              <input name="supplier" required style={input} placeholder="Gusswerk Hartmann GmbH" />
-            </div>
-            <div style={{ flex: 1 }}>
-              <label style={label}>Contact person (optional)</label>
-              <input name="name" style={input} />
-            </div>
-          </div>
-          <label style={label}>Email</label>
-          <input name="email" type="email" required style={input} placeholder="orders@supplier.de" />
-          {addState.error && <p style={err}>{addState.error}</p>}
-          <div style={{ marginTop: 14 }}>
-            <Button size="sm" disabled={adding}>
-              {adding ? <Loader2 className="animate-spin" size={15} /> : null} Add contact
-            </Button>
-          </div>
-        </form>
-      </Panel>
     </>
   );
 }
