@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { User, Building2, Users, Check, Loader2, Trash2, Plug, Mail, Unplug } from "lucide-react";
 import { Panel } from "@/components/ui/panel";
 import { Button } from "@/components/ui/button";
+import { APP_TIMEZONE } from "@/lib/dates";
 import {
   updateProfileAction,
   updateCompanyAction,
@@ -294,7 +295,7 @@ function IntegrationsSection({ integration, isOwner, notice }: { integration: In
               <div style={{ flex: 1 }}>
                 <div style={{ fontSize: 14, fontWeight: 500, color: "#0F172A" }}>{a.externalEmail ?? a.provider}</div>
                 <div style={{ fontSize: 12, color: "#94A3B8" }}>
-                  {a.provider} · last read {a.lastPolledAt ? new Date(a.lastPolledAt).toLocaleString() : "—"}
+                  {a.provider} · last read {a.lastPolledAt ? new Date(a.lastPolledAt).toLocaleString("en-PH", { timeZone: APP_TIMEZONE }) : "—"}
                 </div>
                 {a.status === "error" && a.lastError && (
                   <div style={{ fontSize: 12, color: "#DC2626", marginTop: 2 }}>{a.lastError}</div>

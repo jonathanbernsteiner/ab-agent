@@ -1,7 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import "server-only";
 import { config } from "@/lib/config";
-import { parseDate } from "@/lib/dates";
+import { parseDate, todayIso } from "@/lib/dates";
 import type { Extraction, ExtractedPosition } from "@/lib/types";
 import { EXTRACT_AB_TOOL, EXTRACTION_SYSTEM } from "./schema";
 
@@ -96,7 +96,7 @@ export function extractionFromRaw(raw: unknown): Extraction {
 
 // Normalize model output into our Extraction type, hardening dates (ISO, KW).
 function normalize(raw: Record<string, unknown>): Extraction {
-  const refYear = new Date().getUTCFullYear();
+  const refYear = parseInt(todayIso().slice(0, 4), 10);
 
   const rawPositions = Array.isArray(raw.positions) ? raw.positions : [];
   const positions: ExtractedPosition[] = rawPositions.map((p) => {

@@ -1,7 +1,7 @@
 import "server-only";
 import { getSupabase, signedDocumentUrl } from "@/lib/supabase";
 import { getCompanyId } from "@/lib/tenant";
-import { businessDaysBetween, todayIso, formatEn } from "@/lib/dates";
+import { businessDaysBetween, todayIso, formatEn, isoDateOf } from "@/lib/dates";
 import { getAcceptedKeys } from "@/lib/store";
 import { getDefaultContact } from "@/lib/contacts";
 import { getDeadlines } from "@/lib/settings";
@@ -18,7 +18,7 @@ import type {
 export type InboxStatus = "match" | "deviation" | "overdue" | "no_po" | "done";
 function daysSince(iso: string | null): number {
   if (!iso) return 0;
-  const then = Date.parse(iso.slice(0, 10) + "T00:00:00Z");
+  const then = Date.parse(isoDateOf(iso) + "T00:00:00Z");
   const now = Date.parse(todayIso() + "T00:00:00Z");
   return Math.max(0, Math.round((now - then) / 86400000));
 }
@@ -188,7 +188,7 @@ export async function getMatching(): Promise<MatchingData> {
   const today = todayIso();
   for (const d of unmatchedRes.data ?? []) {
     if (d.matched_at) continue;
-    const receivedIso = (d.received_at as string | null)?.slice(0, 10) ?? today;
+    const receivedIso = d.received_at ? isoDateOf(d.received_at as string) : today;
     const waitingDays = businessDaysBetween(receivedIso, today);
     const stuck = waitingDays > deadlines.overdue_days;
     cards.push({

@@ -6,7 +6,7 @@ import { UploadCloud, Download, Loader2, ChevronDown, FileText, CheckCircle2, XC
 import { Panel, StatusPill } from "@/components/ui/panel";
 import { Button } from "@/components/ui/button";
 import MappingEditor from "@/components/MappingEditor";
-import { formatEn } from "@/lib/dates";
+import { formatEn, isoDateOf } from "@/lib/dates";
 import type { ExportRow } from "@/lib/sap/export";
 import type { HistoryRow } from "@/lib/store";
 
@@ -452,7 +452,7 @@ function HistoryList({ title, rows }: { title: string; rows: HistoryRow[] }) {
               <FileText size={14} style={{ color: "#94A3B8" }} />
               <span style={{ flex: 1 }}>{r.filename ?? "—"}</span>
               <span style={{ color: "#94A3B8", fontSize: 12 }}>
-                {Object.entries(r.counts).map(([k, v]) => `${v} ${k}`).join(" · ")} · {formatEn(r.created_at.slice(0, 10), true)}
+                {Object.entries(r.counts).map(([k, v]) => `${v} ${k}`).join(" · ")} · {formatEn(isoDateOf(r.created_at), true)}
               </span>
             </li>
           ))}

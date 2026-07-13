@@ -25,7 +25,7 @@ export function parseDate(input: string | null | undefined, refYear?: number): s
     const week = parseInt(kw[1], 10);
     // ISO years have 52 or 53 weeks; anything outside is a typo, not week 99.
     if (week < 1 || week > 53) return null;
-    const year = kw[2] ? normalizeYear(parseInt(kw[2], 10)) : refYear ?? new Date().getUTCFullYear();
+    const year = kw[2] ? normalizeYear(parseInt(kw[2], 10)) : refYear ?? parseInt(todayIso().slice(0, 4), 10);
     return resolveCalendarWeek(week, year);
   }
 
@@ -135,6 +135,25 @@ export function businessDaysBetween(fromIso: string, toIso: string): number {
   return count;
 }
 
+// The business runs on Philippine time. "Today" (overdue clock, snooze
+// anchors, chaser deadlines) and timestamp→date labels are computed in this
+// timezone, not the server's (UTC on Vercel) or the viewer's.
+export const APP_TIMEZONE = "Asia/Manila";
+
+// en-CA formats as yyyy-mm-dd, which is exactly our internal ISO shape.
+const appTzDate = new Intl.DateTimeFormat("en-CA", {
+  timeZone: APP_TIMEZONE,
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+// The ISO yyyy-mm-dd a timestamp falls on in APP_TIMEZONE. Use this instead
+// of `.slice(0, 10)` on UTC timestamps, which is a day early before 8am.
+export function isoDateOf(timestamp: string | number | Date): string {
+  return appTzDate.format(new Date(timestamp));
+}
+
 export function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
+  return isoDateOf(new Date());
 }

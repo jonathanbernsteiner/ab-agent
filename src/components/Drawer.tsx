@@ -8,7 +8,7 @@ import {
 import { StatusPill } from "@/components/ui/panel";
 import { Button } from "@/components/ui/button";
 import { buildPushback } from "@/lib/chaser";
-import { formatEn } from "@/lib/dates";
+import { formatEn, isoDateOf } from "@/lib/dates";
 import type { DrawerData } from "@/lib/views";
 
 export type DrawerEntry = { type: "ab"; id: string } | { type: "po"; id: string };
@@ -135,7 +135,7 @@ function DrawerBody({
             <div style={{ fontSize: 12.5, color: "#64748B", marginTop: 5 }}>
               {data.poNumber ? `PO ${data.poNumber}` : "No PO"}
               {data.abNumber ? ` · Confirmation ${data.abNumber}` : ""}
-              {data.receivedAt ? ` · received ${formatEn(data.receivedAt.slice(0, 10), true)}` : ""}
+              {data.receivedAt ? ` · received ${formatEn(isoDateOf(data.receivedAt), true)}` : ""}
             </div>
           </div>
           <button aria-label="Close" onClick={onClose} style={{ background: "transparent", border: "none", cursor: "pointer", color: "#64748B" }}>
@@ -240,7 +240,7 @@ function DrawerBody({
           <ul style={{ margin: "8px 0 0", padding: 0, listStyle: "none" }}>
             {data.timeline.map((t, i) => (
               <li key={i} style={{ display: "flex", gap: 10, padding: "6px 0", fontSize: 13 }}>
-                <span style={{ color: "#94A3B8", minWidth: 96, fontSize: 12 }}>{formatEn(t.at.slice(0, 10), true)}</span>
+                <span style={{ color: "#94A3B8", minWidth: 96, fontSize: 12 }}>{formatEn(isoDateOf(t.at), true)}</span>
                 <span style={{ color: "#334155" }}>{t.label}</span>
               </li>
             ))}
