@@ -1,4 +1,5 @@
 import "server-only";
+import { randomBytes } from "node:crypto";
 import { getSupabase, ensureBucket } from "@/lib/supabase";
 import { config } from "@/lib/config";
 import { getCompanyId } from "@/lib/tenant";
@@ -10,9 +11,14 @@ import { ingestDocument } from "@/lib/pipeline";
 import { DEFAULT_MAPPING } from "@/lib/sap/mapping";
 
 // Demo tenant provisioned by /api/seed so the deployed app has something to log
-// into. Password can be overridden via env for a non-obvious value.
+// into. The password is never a published constant: SEED_DEMO_PASSWORD if set,
+// otherwise randomly generated per seed run. Every seed resets the demo user's
+// password to the value returned in the seed response (printed by `npm run seed`).
 export const DEMO_EMAIL = "demo@example.com";
-export const DEMO_PASSWORD = process.env.SEED_DEMO_PASSWORD || "ab-agent-demo-2026";
+
+function demoPassword(): string {
+  return process.env.SEED_DEMO_PASSWORD || `demo-${randomBytes(9).toString("base64url")}`;
+}
 
 // Wipe THIS COMPANY's business rows for a clean demo re-seed (an explicit
 // maintenance op guarded by SEED_TOKEN — distinct from the runtime rule that
@@ -128,6 +134,7 @@ export async function ensureDemoCompany(): Promise<{
   password: string;
 }> {
   const admin = getSupabase();
+  const password = demoPassword();
 
   const { data: prof } = await admin
     .from("profiles")
@@ -135,14 +142,17 @@ export async function ensureDemoCompany(): Promise<{
     .eq("email", DEMO_EMAIL)
     .limit(1);
   if (prof && prof.length && prof[0].company_id) {
-    return { companyId: prof[0].company_id as string, email: DEMO_EMAIL, password: DEMO_PASSWORD };
+    // Reset the password so the value returned by this seed run is the one
+    // that works (and any previously known password stops working).
+    await admin.auth.admin.updateUserById(prof[0].id as string, { password });
+    return { companyId: prof[0].company_id as string, email: DEMO_EMAIL, password };
   }
 
   // Create the auth user, or find it if it already exists without a profile.
   let userId: string | null = null;
   const { data: created } = await admin.auth.admin.createUser({
     email: DEMO_EMAIL,
-    password: DEMO_PASSWORD,
+    password,
     email_confirm: true,
     user_metadata: { name: "Günther (Demo)" },
   });
@@ -150,6 +160,7 @@ export async function ensureDemoCompany(): Promise<{
   if (!userId) {
     const { data: list } = await admin.auth.admin.listUsers();
     userId = list?.users.find((u) => u.email === DEMO_EMAIL)?.id ?? null;
+    if (userId) await admin.auth.admin.updateUserById(userId, { password });
   }
   if (!userId) throw new Error("Could not provision demo user.");
 
@@ -174,5 +185,5 @@ export async function ensureDemoCompany(): Promise<{
     role: "owner",
   });
 
-  return { companyId: company.id as string, email: DEMO_EMAIL, password: DEMO_PASSWORD };
+  return { companyId: company.id as string, email: DEMO_EMAIL, password };
 }

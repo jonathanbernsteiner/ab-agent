@@ -64,10 +64,10 @@ onto the supplier's original message.
                   # on generated sample ABs — no canned results
    ```
 
-Open <http://localhost:3000> and sign in with the demo account
-(`demo@example.com` / `ab-agent-demo-2026`, created by the seed). The seed
-pre-loads one matched AB, one deviation with three findings, and one overdue PO
-with a drafted chaser.
+Open <http://localhost:3000> and sign in with the demo account — the seed
+creates it and prints the credentials (the password is regenerated on every
+seed; set `SEED_DEMO_PASSWORD` to pin it). The seed pre-loads one matched AB,
+one deviation with three findings, and one overdue PO with a drafted chaser.
 
 ### Scripts
 

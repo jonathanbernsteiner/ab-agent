@@ -58,6 +58,10 @@ async function main() {
       `  ${d.filename} → ${d.docKind}/${d.bucket ?? "-"} (PO ${d.poNumber ?? "-"}, ${d.findings} findings)`,
     );
   }
+  if (data.demo) {
+    console.log(`  Demo login: ${data.demo.email} / ${data.demo.password}`);
+    console.log("  (password is regenerated on every seed; set SEED_DEMO_PASSWORD to pin it)");
+  }
 }
 
 main().catch((err) => {
