@@ -4,7 +4,7 @@
 
 A purchasing clerk ("Günther") uploads the morning SAP PO export; supplier order
 confirmations (ABs — *Auftragsbestätigungen*) arrive by upload or forwarded email;
-AB Agent reads them with an LLM, matches each position against the PO, and routes the
+the agent reads them with an LLM, matches each position against the PO, and routes the
 result into one of three buckets. Only judgement calls and nudges surface;
 everything else flows through silently and lands in one evening CSV for SAP
 mass-import.
@@ -15,7 +15,7 @@ mass-import.
 
 ## Stack
 
-- **Next.js 16** (App Router, route handlers) · **Tailwind v4 + shadcn** (rebranded to the AB Agent design system)
+- **Next.js 16** (App Router, route handlers) · **Tailwind v4 + shadcn** (rebranded to a custom design system)
 - **Anthropic `claude-opus-4-8`** for extraction — server-side only, forced tool-use (`extract_ab`)
 - **Supabase** — Postgres (business tables) + Storage (original AB PDFs)
 - **Tests** — Node's built-in runner (`node --test`) via `tsx`, no extra framework
@@ -230,12 +230,12 @@ address (`companies.intake_email`). Two endpoints stay outside the session:
 `/api/inbound` (mail webhook, `INBOUND_WEBHOOK_SECRET`) and `/api/seed`
 (`SEED_TOKEN`) — both fail closed if their secret is unset.
 
-**Demo login** (after `npm run seed`): `demo@example.com` / `example-password`
+**Demo login** (after `npm run seed`): `demo@example.com` / `ab-agent-demo-2026`
 (override the password with `SEED_DEMO_PASSWORD`).
 
 ## Mailbox integration (auto-triage)
 
-Beyond the forward-to-intake webhook, AB Agent reads a connected **Gmail** mailbox
+Beyond the forward-to-intake webhook, the app reads a connected **Gmail** mailbox
 and triages **every** incoming message; pushback/chaser drafts send as real
 emails from the same mailbox (`src/lib/mail/`):
 

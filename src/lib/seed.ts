@@ -12,7 +12,7 @@ import { DEFAULT_MAPPING } from "@/lib/sap/mapping";
 // Demo tenant provisioned by /api/seed so the deployed app has something to log
 // into. Password can be overridden via env for a non-obvious value.
 export const DEMO_EMAIL = "demo@example.com";
-export const DEMO_PASSWORD = process.env.SEED_DEMO_PASSWORD || "example-password";
+export const DEMO_PASSWORD = process.env.SEED_DEMO_PASSWORD || "ab-agent-demo-2026";
 
 // Wipe THIS COMPANY's business rows for a clean demo re-seed (an explicit
 // maintenance op guarded by SEED_TOKEN — distinct from the runtime rule that

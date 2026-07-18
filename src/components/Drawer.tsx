@@ -224,11 +224,11 @@ function DrawerBody({
           <OverdueBlock data={data} post={post} copy={copy} copied={copied} busy={busy} refresh={refresh} />
         )}
 
-        {/* What AB Agent read */}
+        {/* What the agent read */}
         {data.extraction != null && (
           <div style={{ marginBottom: 22 }}>
             <button onClick={() => setShowExtraction((s) => !s)} style={{ ...linkBtn, fontSize: 13, fontWeight: 600, color: "#0F172A" }}>
-              <ChevronDown size={14} style={{ transform: showExtraction ? "rotate(180deg)" : "none", transition: "transform .15s" }} /> What AB Agent read from the document
+              <ChevronDown size={14} style={{ transform: showExtraction ? "rotate(180deg)" : "none", transition: "transform .15s" }} /> What the agent read from the document
             </button>
             {showExtraction && <pre style={preStyle}>{JSON.stringify(data.extraction, null, 2)}</pre>}
           </div>

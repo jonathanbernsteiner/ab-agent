@@ -47,7 +47,7 @@ function cellToString(v: unknown, mapping: ColumnMapping): string {
 // ── Export: the evening confirmations as a real .xlsx workbook ──────────────
 export async function buildExportXlsx(rows: ExportRow[]): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
-  wb.creator = "AB Agent";
+  wb.creator = "ab-agent";
   const ws = wb.addWorksheet("Bestätigungen");
   ws.columns = [
     { header: "Bestellnr", key: "po", width: 16 },

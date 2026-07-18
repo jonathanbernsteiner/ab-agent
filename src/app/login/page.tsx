@@ -16,7 +16,7 @@ function LoginForm() {
         Sign in
       </h1>
       <p style={{ fontSize: 13, color: "#64748B", marginBottom: 18 }}>
-        Welcome back to AB Agent.
+        Welcome back.
       </p>
       <input type="hidden" name="next" value={next} />
       <label style={labelStyle}>Email</label>
