@@ -17,11 +17,10 @@ This version has breaking changes — APIs, conventions, and file structure may 
 # Design system — read before building any page
 
 This project has a design system. Before building or restyling any page or UI,
-read `design-scaffold/DESIGN_PROMPT.md` and reuse the layout components in
-`design-scaffold/components/` and `design-scaffold/lib/navigation.ts`.
-Do not reinvent the layout, colors, spacing, or radii — match the scaffold.
+reuse the layout components in `src/components/`.
+Do not reinvent the layout, colors, spacing, or radii.
 
-Key facts (see the brief for the full spec):
+Key facts:
 - Brand/accent `#3D38FF` (press `#312EE0`), sidebar rail `#0B1628`, app bg
   `#F5F5F5`, cards `#FFFFFF`, borders `#E2E8F0`. Font DM Sans. Radius 8px
   buttons/inputs, 12px cards.
