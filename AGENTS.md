@@ -29,8 +29,3 @@ Key facts (see the brief for the full spec):
   Sidebar items live in `lib/navigation.ts`.
 - Reuse `ui/Card.tsx`, `ui/PagePlaceholder.tsx`, `layout/SectionSidebar.tsx`;
   icons from `lucide-react`.
-
-OPEN DECISION (resolve before the first real build): the scaffold is hand-rolled
-Tailwind with **no** component library, but the app in `src/` was set up with
-**shadcn/ui**. Pick one — port the scaffold's layout into `src/` (drop shadcn) or
-adapt the design onto shadcn — before building pages, so the two don't diverge.
