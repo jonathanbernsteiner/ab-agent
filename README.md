@@ -149,3 +149,7 @@ mis-handled): partial ABs don't flag still-unconfirmed PO lines, article
 substitutions on a matched position aren't detected, and zero-priced PO lines
 skip the price check. Rate limiting is shared across instances through Postgres,
 but lets requests through if the limiter itself fails.
+
+## About the history
+
+The commit history was cleaned before publishing: company names, demo logins and an unused design folder were removed from older versions. Dates are the original ones.
