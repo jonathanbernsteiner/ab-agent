@@ -51,16 +51,17 @@ onto the supplier's original message.
    ```
    Required: `ANTHROPIC_API_KEY`, `NEXT_PUBLIC_SUPABASE_URL`,
    `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` (server-only —
-   it bypasses RLS and is never sent to the browser). Everything else is
-   optional and documented in `.env.local.example`, including the Google OAuth
+   it bypasses RLS and is never sent to the browser). `npm run seed` also
+   needs `SEED_TOKEN` (any random string); the seed endpoint is disabled
+   without it. Everything else is optional and documented in `.env.local.example`, including the Google OAuth
    credentials for the Gmail integration.
 3. **Database** — apply the migrations in `supabase/migrations/` in order
    (Supabase SQL editor or `supabase db push`). The storage bucket is created
    automatically on first use.
 4. **Run & seed**
    ```bash
-   npm run dev
-   npm run seed   # imports a sample PO list and runs REAL extraction
+   npm run dev    # keep this running
+   npm run seed   # in a second terminal: imports a sample PO list and runs REAL extraction
                   # on generated sample ABs — no canned results
    ```
 
@@ -82,7 +83,7 @@ one deviation with three findings, and one overdue PO with a drafted chaser.
 ## Automated tests
 
 ```bash
-npm test          # 28 tests run offline, 6 more gated on ANTHROPIC_API_KEY
+npm test          # 70 tests run offline, 6 more gated on ANTHROPIC_API_KEY
 npm run typecheck
 ```
 
@@ -115,8 +116,9 @@ documents every file and its expected outcome.
   Settings. All queries are scoped to the caller's company, with Postgres RLS
   as a second line of defense. The inbound webhook resolves the tenant by
   recipient address.
-- **Mailbox loop.** Provider push (`/api/mail/push`) processes new mail the
-  moment it arrives; a 10-minute poll cron is the reconciliation safety net.
+- **Mailbox loop.** A 10-minute poll cron (`/api/mail/poll`) reads new mail. A
+  push endpoint (`/api/mail/push`) exists for real-time ingestion, but the
+  Gmail Pub/Sub subscription that would call it is not set up yet (see Roadmap).
   Every message seen is recorded in an audit log with its decision, visible in
   Settings → Integrations. Gmail is live; Microsoft is a provider stub.
 
@@ -145,5 +147,5 @@ or point a provider webhook (Resend/Postmark) at
 Known v1 matching limits (deliberate, documented rather than silently
 mis-handled): partial ABs don't flag still-unconfirmed PO lines, article
 substitutions on a matched position aren't detected, and zero-priced PO lines
-skip the price check. Rate limiting is in-memory per instance — back it with a
-shared store for real enforcement.
+skip the price check. Rate limiting is shared across instances through Postgres,
+but lets requests through if the limiter itself fails.
